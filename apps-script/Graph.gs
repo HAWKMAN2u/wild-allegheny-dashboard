@@ -1,0 +1,221 @@
+// ===========================================================================
+// Graph.gs. Every call to Meta lives here. Metric names are the ones the old
+// engine proved against this page (see its Metrics.gs notes), used the same way:
+// story id, /insights, period=lifetime; reel id, /video_insights for follows.
+// ===========================================================================
+const G_BASE = 'https://graph.facebook.com/' + WA2.GRAPH + '/';
+const G_POST_FIELDS = 'id,created_time,permalink_url,message,attachments{media_type,type,title,target{id}},' +
+  'reactions.summary(total_count),comments.summary(true),shares';
+const G_ENGAGE_FIELDS = 'reactions.summary(total_count),comments.summary(true),shares';
+const G_VIDEO_METRICS = ['post_media_view', 'post_video_views', 'post_video_views_unique',
+  'post_video_avg_time_watched', 'post_video_view_time'];
+const G_PHOTO_METRICS = ['post_media_view'];
+const G_REEL_FALLBACK = ['post_video_followers', 'blue_reels_play_count', 'post_video_avg_time_watched', 'post_video_view_time'];
+const G_MS = { post_video_avg_time_watched: true, post_video_view_time: true };
+const G_REACH_CANDIDATES = ['post_impressions_unique', 'post_total_media_view_unique'];
+
+function gDate_(s) { return new Date(String(s).replace(/([+-]\d\d)(\d\d)$/, '$1:$2')); }
+function gGet_(url) {
+  const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+  return { code: r.getResponseCode(), text: r.getContentText() };
+}
+function gAll_(urls) {
+  const out = [];
+  for (let i = 0; i < urls.length; i += 40) {
+    const res = UrlFetchApp.fetchAll(urls.slice(i, i + 40).map(function (u) { return { url: u, muteHttpExceptions: true }; }));
+    res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+  }
+  return out;
+}
+
+// Posts on the page, newest first. sinceDays null means everything.
+function fetchFbPosts_(sinceDays) {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const since = sinceDays ? '&since=' + Math.floor((Date.now() - sinceDays * 86400000) / 1000) : '';
+  let edge = 'published_posts';
+  let url = G_BASE + pageId_() + '/' + edge + '?fields=' + encodeURIComponent(G_POST_FIELDS) + '&limit=50' + since + tok;
+  const out = [];
+  let pages = 0;
+  while (url && pages < 30) {
+    const r = gGet_(url);
+    if (r.code !== 200) {
+      if (edge === 'published_posts' && pages === 0) { edge = 'posts'; url = url.replace('/published_posts?', '/posts?'); continue; }
+      throw new Error('Graph ' + r.code + ' listing posts: ' + scrub_(r.text).slice(0, 300));
+    }
+    const body = JSON.parse(r.text);
+    (body.data || []).forEach(function (p) {
+      const att = (p.attachments && p.attachments.data && p.attachments.data[0]) || {};
+      const mt = String(att.media_type || att.type || '').toLowerCase();
+      const link = p.permalink_url || '';
+      const m = link.match(/\/(?:reel|videos?)\/(\d+)/);
+      out.push({
+        id: String(p.id), time: gDate_(p.created_time), link: link, message: p.message || '',
+        media_type: mt, title: String(att.title || '').trim(),
+        video_id: mt === 'video' ? (m ? m[1] : String((att.target && att.target.id) || '')) : '',
+        reactions: (p.reactions && p.reactions.summary && p.reactions.summary.total_count) || 0,
+        comments: (p.comments && p.comments.summary && p.comments.summary.total_count) || 0,
+        shares: (p.shares && p.shares.count) || 0
+      });
+    });
+    pages++;
+    url = (body.paging && body.paging.next) ? body.paging.next : null;
+  }
+  return out;
+}
+
+function fetchVideoLengths_(videoIds) {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const res = gAll_(videoIds.map(function (v) { return G_BASE + v + '?fields=length' + tok; }));
+  const out = {};
+  res.forEach(function (r, i) {
+    if (r.code !== 200) return;
+    const b = JSON.parse(r.text);
+    if (typeof b.length === 'number') out[videoIds[i]] = Math.round(b.length * 1000) / 1000;
+  });
+  return out;
+}
+
+function absorb_(text, into) {
+  let body;
+  try { body = JSON.parse(text); } catch (e) { return; }
+  (body.data || []).forEach(function (d) {
+    const v = d.values && d.values[0] && d.values[0].value;
+    if (typeof v === 'number') into[d.name] = G_MS[d.name] ? Math.round(v) / 1000 : v;
+  });
+}
+
+// items: [{ post_id, story_id, video_id, media_type }]. Returns { post_id: metrics }.
+// Every number carries the metric that answered, in m.served. A number Meta did not
+// answer stays blank. Blank never means zero.
+function fetchFbMetrics_(items) {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const reach = props_().getProperty('WA2_FB_REACH_METRIC') || '';
+  const reqs = [];
+  items.forEach(function (it, i) {
+    if (it.story_id) {
+      reqs.push({ i: i, kind: 'post', url: G_BASE + it.story_id + '?fields=' + encodeURIComponent(G_ENGAGE_FIELDS) + tok });
+      const names = (it.media_type === 'video' ? G_VIDEO_METRICS : G_PHOTO_METRICS).concat(reach ? [reach] : []);
+      reqs.push({ i: i, kind: 'ins', names: names, base: G_BASE + it.story_id + '/insights?period=lifetime' + tok + '&metric=' });
+    }
+    if (it.video_id) {
+      const names = it.story_id ? ['post_video_followers'] : G_REEL_FALLBACK;
+      reqs.push({ i: i, kind: 'reel', names: names, base: G_BASE + it.video_id + '/video_insights?' + tok.slice(1) + '&metric=' });
+    }
+  });
+  reqs.forEach(function (q) { if (!q.url) q.url = q.base + encodeURIComponent(q.names.join(',')); });
+  const res = gAll_(reqs.map(function (q) { return q.url; }));
+
+  const raw = items.map(function () { return { ins: {}, reel: {}, post: null, notes: [] }; });
+  const retry = [];
+  res.forEach(function (r, k) {
+    const q = reqs[k], slot = raw[q.i];
+    if (r.code === 200) {
+      if (q.kind === 'post') { try { slot.post = JSON.parse(r.text); } catch (e) { slot.notes.push('post fields unreadable'); } }
+      else absorb_(r.text, slot[q.kind]);
+    } else if (r.code === 400 && /\(#100\)/.test(r.text) && q.names && q.names.length > 1) {
+      // One name this post does not have fails the whole call. Ask one at a time and keep what answers.
+      q.names.forEach(function (n) { retry.push({ i: q.i, kind: q.kind, url: q.base + encodeURIComponent(n) }); });
+    } else {
+      slot.notes.push(q.kind + ' ' + r.code);
+    }
+  });
+  if (retry.length) {
+    gAll_(retry.map(function (q) { return q.url; })).forEach(function (r, k) {
+      if (r.code === 200) absorb_(r.text, raw[retry[k].i][retry[k].kind]);
+    });
+  }
+
+  const out = {};
+  items.forEach(function (it, i) {
+    const s = raw[i], m = { served: [] };
+    const put = function (field, src, edge, name) {
+      if (typeof src[name] === 'number' && m[field] === undefined) { m[field] = src[name]; m.served.push(field + '=' + edge + '/' + name); }
+    };
+    if (s.post) {
+      m.reactions = (s.post.reactions && s.post.reactions.summary && s.post.reactions.summary.total_count) || 0;
+      m.comments = (s.post.comments && s.post.comments.summary && s.post.comments.summary.total_count) || 0;
+      m.shares = (s.post.shares && s.post.shares.count) || 0;
+      m.served.push('reactions,comments,shares=post fields');
+    }
+    put('views', s.ins, 'insights', 'post_media_view');
+    put('views_3s', s.ins, 'insights', 'post_video_views');
+    put('unique_viewers_3s', s.ins, 'insights', 'post_video_views_unique');
+    put('avg_watch_sec', s.ins, 'insights', 'post_video_avg_time_watched');
+    put('watch_time_sec', s.ins, 'insights', 'post_video_view_time');
+    if (reach) put('reach', s.ins, 'insights', reach);
+    put('follows', s.reel, 'video_insights', 'post_video_followers');
+    put('views', s.reel, 'video_insights', 'blue_reels_play_count');
+    put('avg_watch_sec', s.reel, 'video_insights', 'post_video_avg_time_watched');
+    put('watch_time_sec', s.reel, 'video_insights', 'post_video_view_time');
+    if (!it.story_id && !it.video_id) s.notes.push('no id Meta can measure');
+    m.served = m.served.join(' ');
+    m.note = s.notes.join('; ');
+    out[it.post_id] = m;
+  });
+  return out;
+}
+
+// Finds out once whether this page serves a reach number, and remembers the answer.
+function probeReachMetric_(storyId) {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  let found = '';
+  G_REACH_CANDIDATES.forEach(function (n) {
+    if (found) return;
+    const r = gGet_(G_BASE + storyId + '/insights?period=lifetime&metric=' + n + tok);
+    const got = {};
+    if (r.code === 200) absorb_(r.text, got);
+    if (typeof got[n] === 'number') found = n;
+  });
+  if (found) props_().setProperty('WA2_FB_REACH_METRIC', found); else props_().deleteProperty('WA2_FB_REACH_METRIC');
+  return found || 'none served';
+}
+
+// ---- Instagram. Off until turnOnInstagram() is run. Uses the same page token. ----
+function igId_() {
+  let id = props_().getProperty('IG_BUSINESS_ACCOUNT_ID');
+  if (id) return id;
+  const r = gGet_(G_BASE + pageId_() + '?fields=instagram_business_account&access_token=' + encodeURIComponent(token_()));
+  if (r.code !== 200) throw new Error('Instagram lookup failed: ' + scrub_(r.text).slice(0, 200));
+  const b = JSON.parse(r.text);
+  id = b.instagram_business_account && b.instagram_business_account.id;
+  if (!id) throw new Error('No Instagram business account is linked to the page.');
+  props_().setProperty('IG_BUSINESS_ACCOUNT_ID', id);
+  return id;
+}
+function fetchIgPosts_(limit) {
+  const fields = 'id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count';
+  const r = gGet_(G_BASE + igId_() + '/media?fields=' + fields + '&limit=' + (limit || 50) + '&access_token=' + encodeURIComponent(token_()));
+  if (r.code !== 200) throw new Error('Instagram media list failed: ' + scrub_(r.text).slice(0, 200));
+  return (JSON.parse(r.text).data || []).map(function (p) {
+    const reel = p.media_product_type === 'REELS' || p.media_type === 'VIDEO';
+    return { id: String(p.id), time: gDate_(p.timestamp), link: p.permalink || '', message: p.caption || '',
+      media_type: reel ? 'video' : (p.media_type === 'CAROUSEL_ALBUM' ? 'album' : 'photo'),
+      reactions: p.like_count || 0, comments: p.comments_count || 0 };
+  });
+}
+function fetchIgMetrics_(items) {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const out = {};
+  items.forEach(function (it) {
+    const id = String(it.post_id).replace(/^IG:/, '');
+    const m = { served: [] }, notes = [];
+    const base = gGet_(G_BASE + id + '?fields=like_count,comments_count' + tok);
+    if (base.code === 200) {
+      const b = JSON.parse(base.text);
+      m.reactions = b.like_count || 0; m.comments = b.comments_count || 0;
+      m.served.push('reactions,comments=media fields like_count,comments_count');
+    } else notes.push('media ' + base.code);
+    const names = ['views', 'reach', 'shares'].concat(it.media_type === 'video' ? ['ig_reels_avg_watch_time'] : []);
+    const got = {};
+    const r = gGet_(G_BASE + id + '/insights?metric=' + names.join(',') + tok);
+    if (r.code === 200) absorb_(r.text, got);
+    else names.forEach(function (n) { const one = gGet_(G_BASE + id + '/insights?metric=' + n + tok); if (one.code === 200) absorb_(one.text, got); });
+    if (typeof got.views === 'number') { m.views = got.views; m.served.push('views=ig insights/views'); }
+    if (typeof got.reach === 'number') { m.reach = got.reach; m.served.push('reach=ig insights/reach'); }
+    if (typeof got.shares === 'number') { m.shares = got.shares; m.served.push('shares=ig insights/shares'); }
+    if (typeof got.ig_reels_avg_watch_time === 'number') { m.avg_watch_sec = Math.round(got.ig_reels_avg_watch_time) / 1000; m.served.push('avg_watch_sec=ig insights/ig_reels_avg_watch_time'); }
+    m.served = m.served.join(' '); m.note = notes.join('; ');
+    out[it.post_id] = m;
+  });
+  return out;
+}

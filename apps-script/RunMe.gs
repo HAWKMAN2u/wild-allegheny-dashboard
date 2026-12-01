@@ -1,0 +1,96 @@
+// ===========================================================================
+// RunMe.gs. START HERE. Pick a function in the Run menu and press Run.
+//
+//   step1_build          Builds everything on the TEST COPY. Safe to run again.
+//   step2_refreshNow     Fresh numbers, portraits and dashboard, right now.
+//   step3_turnOnSchedule Hourly snapshots plus one full refresh at 5:30 AM.
+//   checkStatus          Shows which workbook, which jobs, what is switched on.
+//   turnOffSchedule      Stops this project's jobs. Touches nothing else.
+//
+// Nothing here posts, sends, deletes, or changes the old tabs or old scripts.
+// ===========================================================================
+function ensureTabs_() {
+  const fmt = function (sh, headers, cols, f, top) {
+    cols.forEach(function (k) { const c = headers.indexOf(k) + 1; if (c > 0) sh.getRange(top, c, sh.getMaxRows() - top + 1, 1).setNumberFormat(f); });
+  };
+  fmt(ensureTab_(WA2.TAB.POSTS, POSTS_H), POSTS_H, ['posted_at'], 'yyyy-mm-dd hh:mm', 2);
+  fmt(ensureTab_(WA2.TAB.METRICS, METRICS_H, METRICS_SRC), METRICS_H, ['posted_at', 'updated_at'], 'yyyy-mm-dd hh:mm', 3);
+  fmt(ensureTab_(WA2.TAB.SNAPS, SNAP_H), SNAP_H, ['captured_at'], 'yyyy-mm-dd hh:mm', 2);
+  ensureTab_(WA2.TAB.PORTRAITS, PORT_H);
+}
+
+function step1_build() {
+  return guarded_('step1_build', function () {
+    ensureTabs_();
+    const res = { workbook: isLive_() ? 'LIVE' : 'TEST COPY' };
+    res.portraits_carried_over = migratePortraits_();
+    res.posts = syncPosts_(true);
+    const newestVideo = readTable_(WA2.TAB.POSTS, 1).rows.filter(function (r) { return r.platform === 'FB' && r.media_type === 'video' && /^FB:\d+_\d+$/.test(r.post_id); })[0];
+    if (newestVideo) res.reach_metric = probeReachMetric_(String(newestVideo.post_id).replace('FB:', ''));
+    res.metrics = refreshAllMetrics_();
+    res.lanes_after_numbers = syncPostsLanesOnly_();
+    res.portraits = updatePortraits_();
+    res.dashboard = buildDashboard_();
+    return res;
+  });
+}
+
+// Companion spotting needs reaction counts, which arrive with the first metrics pull.
+function syncPostsLanesOnly_() { return syncPosts_(true).posts; }
+
+function step2_refreshNow() {
+  return guarded_('step2_refreshNow', function () {
+    ensureTabs_();
+    return { posts: syncPosts_(false), metrics: refreshAllMetrics_(), portraits: updatePortraits_(), dashboard: buildDashboard_() };
+  });
+}
+
+function hourlyTick() {
+  return guarded_('hourlyTick', function () {
+    const res = { posts: syncPosts_(false), snaps: takeSnapshots_() };
+    if (res.posts.added || res.snaps.snapshots) { updatePortraits_(); buildDashboard_(); }
+    return res;
+  });
+}
+
+function dailyRefresh() { return step2_refreshNow(); }
+
+function step3_turnOnSchedule() {
+  turnOffSchedule();
+  ScriptApp.newTrigger('hourlyTick').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('dailyRefresh').timeBased().atHour(5).nearMinute(30).everyDays(1).inTimezone(WA2.TZ).create();
+  log_('step3_turnOnSchedule', 'ok', 'hourlyTick every hour; dailyRefresh at 5:30 AM Eastern');
+  return checkStatus();
+}
+
+function turnOffSchedule() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (['hourlyTick', 'dailyRefresh'].indexOf(t.getHandlerFunction()) > -1) ScriptApp.deleteTrigger(t);
+  });
+}
+
+function checkStatus() {
+  const out = {
+    workbook: isLive_() ? 'LIVE workbook' : 'TEST COPY',
+    facebook_token_present: !!props_().getProperty('FB_PAGE_ACCESS_TOKEN'),
+    instagram: props_().getProperty('WA2_IG') === 'on' ? 'on' : 'off',
+    reach_metric: props_().getProperty('WA2_FB_REACH_METRIC') || 'none found',
+    jobs: ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); })
+  };
+  Logger.log(JSON.stringify(out, null, 2));
+  return out;
+}
+
+// Instagram uses the same page token. This checks the token can read it before switching it on.
+function turnOnInstagram() {
+  const n = fetchIgPosts_(3).length;
+  props_().setProperty('WA2_IG', 'on');
+  log_('turnOnInstagram', 'ok', 'read ' + n + ' recent Instagram posts');
+  return n;
+}
+function turnOffInstagram() { props_().deleteProperty('WA2_IG'); }
+
+// Only after Hawks says go. Points this project at the real Wild Allegheny Log.
+// It adds its own tabs there and still never changes the old ones. Run step1_build after.
+function goLive() { props_().setProperty('WA2_SHEET_ID', WA2.LIVE_SHEET_ID); return checkStatus(); }
+function backToTestCopy() { props_().deleteProperty('WA2_SHEET_ID'); return checkStatus(); }
