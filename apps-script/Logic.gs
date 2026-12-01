@@ -113,6 +113,8 @@ function laneFor_(p) {
   return LANE.PLACE;
 }
 
+// sub on a post: true when Facebook says subscribers only, false when it says public,
+// undefined when Facebook did not say (then the reactions guess below is used).
 // Companion posts: the extra post put up beside a main post. Posts on one platform within
 // 90 minutes of the first one form a group. The main post is the one with the most reactions
 // (the first video while everything is still new). Another post in the group is a companion
@@ -129,19 +131,22 @@ function pairCompanions_(posts) {
       const group = [list[i]];
       let j = i + 1;
       while (j < list.length && list[j].time - list[i].time <= 90 * 60000) { group.push(list[j]); j++; }
-      if (group.length > 1) {
-        let main = null;
-        group.forEach(function (g) { if ((g.reactions || 0) > ((main && main.reactions) || 0)) main = g; });
-        if (!main) main = group.filter(function (g) { return g.media_type === 'video'; })[0] || group[0];
-        group.forEach(function (g) {
-          if (g === main || (g.reactions || 0) > 2) return;
-          if ((main.reactions || 0) > 2 || g.age_hours < 24) out[g.id] = main.id;
-        });
-      }
+      // The main post is never a known subscriber post.
+      const cands = group.filter(function (g) { return g.sub !== true; });
+      let main = null;
+      cands.forEach(function (g) { if ((g.reactions || 0) > ((main && main.reactions) || 0)) main = g; });
+      if (!main) main = cands.filter(function (g) { return g.media_type === 'video'; })[0] || cands[0] || null;
+      group.forEach(function (g) {
+        if (g === main) return;
+        if (g.sub === true) { out[g.id] = main ? main.id : ''; return; }   // Facebook says subscribers only
+        if (g.sub === false || !main) return;                             // Facebook says public: a normal post
+        if ((g.reactions || 0) > 2) return;                               // audience unknown: fall back to the guess
+        if ((main.reactions || 0) > 2 || g.age_hours < 24) out[g.id] = main.id;
+      });
       i = j;
     }
   });
-  posts.forEach(function (p) { if (p.forced && !(p.id in out)) out[p.id] = ''; });
+  posts.forEach(function (p) { if (p.forced && p.sub !== false && !(p.id in out)) out[p.id] = ''; });
   return out;   // id -> main id ('' when a companion has no main post in the log)
 }
 

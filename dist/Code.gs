@@ -3,6 +3,7 @@
 //
 //   step1_build          Builds everything on the TEST COPY. Safe to run again.
 //   step2_refreshNow     Fresh numbers, portraits and dashboard, right now.
+//   step2b_rereadAllPosts Re-reads every post (lanes, figures, audience). Not the numbers.
 //   step3_turnOnSchedule Hourly snapshots plus one full refresh at 5:30 AM.
 //   checkStatus          Shows which workbook, which jobs, what is switched on.
 //   turnOffSchedule      Stops this project's jobs. Touches nothing else.
@@ -39,11 +40,19 @@ function step2_refreshNow() {
   return guarded_('step2_refreshNow', function () {
     ensureTabs_();
     const res = { posts: syncPosts_(false) };
-    try { res.audience_test = probeAudience_(); } catch (e) { res.audience_test = 'failed: ' + scrub_(String(e)).slice(0, 150); }
     res.metrics = refreshAllMetrics_();
     res.portraits = updatePortraits_();
     res.dashboard = buildDashboard_();
     return res;
+  });
+}
+
+// Re-reads every post on the page (not the numbers). Use after a code change that affects
+// lanes, figures or audience. About one minute.
+function step2b_rereadAllPosts() {
+  return guarded_('step2b_rereadAllPosts', function () {
+    ensureTabs_();
+    return { posts: syncPosts_(true), metrics_rows: writeMetrics_(readTable_(WA2.TAB.POSTS, 1).rows, {}), portraits: updatePortraits_(), dashboard: buildDashboard_() };
   });
 }
 
@@ -340,6 +349,8 @@ function laneFor_(p) {
   return LANE.PLACE;
 }
 
+// sub on a post: true when Facebook says subscribers only, false when it says public,
+// undefined when Facebook did not say (then the reactions guess below is used).
 // Companion posts: the extra post put up beside a main post. Posts on one platform within
 // 90 minutes of the first one form a group. The main post is the one with the most reactions
 // (the first video while everything is still new). Another post in the group is a companion
@@ -356,19 +367,22 @@ function pairCompanions_(posts) {
       const group = [list[i]];
       let j = i + 1;
       while (j < list.length && list[j].time - list[i].time <= 90 * 60000) { group.push(list[j]); j++; }
-      if (group.length > 1) {
-        let main = null;
-        group.forEach(function (g) { if ((g.reactions || 0) > ((main && main.reactions) || 0)) main = g; });
-        if (!main) main = group.filter(function (g) { return g.media_type === 'video'; })[0] || group[0];
-        group.forEach(function (g) {
-          if (g === main || (g.reactions || 0) > 2) return;
-          if ((main.reactions || 0) > 2 || g.age_hours < 24) out[g.id] = main.id;
-        });
-      }
+      // The main post is never a known subscriber post.
+      const cands = group.filter(function (g) { return g.sub !== true; });
+      let main = null;
+      cands.forEach(function (g) { if ((g.reactions || 0) > ((main && main.reactions) || 0)) main = g; });
+      if (!main) main = cands.filter(function (g) { return g.media_type === 'video'; })[0] || cands[0] || null;
+      group.forEach(function (g) {
+        if (g === main) return;
+        if (g.sub === true) { out[g.id] = main ? main.id : ''; return; }   // Facebook says subscribers only
+        if (g.sub === false || !main) return;                             // Facebook says public: a normal post
+        if ((g.reactions || 0) > 2) return;                               // audience unknown: fall back to the guess
+        if ((main.reactions || 0) > 2 || g.age_hours < 24) out[g.id] = main.id;
+      });
       i = j;
     }
   });
-  posts.forEach(function (p) { if (p.forced && !(p.id in out)) out[p.id] = ''; });
+  posts.forEach(function (p) { if (p.forced && p.sub !== false && !(p.id in out)) out[p.id] = ''; });
   return out;   // id -> main id ('' when a companion has no main post in the log)
 }
 
@@ -432,6 +446,9 @@ function isDate_(x) { return Object.prototype.toString.call(x) === '[object Date
 const G_BASE = 'https://graph.facebook.com/' + WA2.GRAPH + '/';
 const G_POST_FIELDS = 'id,created_time,permalink_url,message,attachments{media_type,type,title,target{id}},' +
   'reactions.summary(total_count),comments.summary(true),shares';
+// privacy.description reads "Subscribers only" on subscriber posts and "Public" on the rest.
+// Proven on this page 2026-12-01 (Audience Probe tab): 30 of 30 posts matched.
+const G_PRIVACY = ',privacy';
 const G_ENGAGE_FIELDS = 'reactions.summary(total_count),comments.summary(true),shares';
 const G_VIDEO_METRICS = ['post_media_view', 'post_video_views', 'post_video_views_unique',
   'post_video_avg_time_watched', 'post_video_view_time'];
@@ -479,13 +496,16 @@ function fetchFbPosts_(sinceDays) {
   const tok = '&access_token=' + encodeURIComponent(token_());
   const since = sinceDays ? '&since=' + Math.floor((Date.now() - sinceDays * 86400000) / 1000) : '';
   let edge = 'published_posts';
-  let url = G_BASE + pageId_() + '/' + edge + '?fields=' + encodeURIComponent(G_POST_FIELDS) + '&limit=50' + since + tok;
+  let withPrivacy = true;
+  const listUrl = function () { return G_BASE + pageId_() + '/' + edge + '?fields=' + encodeURIComponent(G_POST_FIELDS + (withPrivacy ? G_PRIVACY : '')) + '&limit=50' + since + tok; };
+  let url = listUrl();
   const out = [];
   let pages = 0;
   while (url && pages < 30) {
     const r = gGet_(url);
     if (r.code !== 200) {
-      if (edge === 'published_posts' && pages === 0) { edge = 'posts'; url = url.replace('/published_posts?', '/posts?'); continue; }
+      if (pages === 0 && withPrivacy) { withPrivacy = false; url = listUrl(); continue; }
+      if (edge === 'published_posts' && pages === 0) { edge = 'posts'; url = listUrl(); continue; }
       throw new Error('Graph ' + r.code + ' listing posts: ' + scrub_(r.text).slice(0, 300));
     }
     const body = JSON.parse(r.text);
@@ -497,6 +517,7 @@ function fetchFbPosts_(sinceDays) {
       out.push({
         id: String(p.id), time: gDate_(p.created_time), link: link, message: p.message || '',
         media_type: mt, title: mt === 'video' ? String(att.title || '').trim() : '',
+        sub: (p.privacy && p.privacy.description) ? /subscriber/i.test(p.privacy.description) : undefined,
         video_id: mt === 'video' ? (m ? m[1] : String((att.target && att.target.id) || '')) : '',
         reactions: (p.reactions && p.reactions.summary && p.reactions.summary.total_count) || 0,
         comments: (p.comments && p.comments.summary && p.comments.summary.total_count) || 0,
@@ -700,8 +721,8 @@ function probeAudience_() {
 // You can type over format, lane, title, subject, figure and notes. The script
 // only fills blanks (type a dash in figure to say "no figure"), except that it may re-decide a lane it chose itself while
 // the post is under four days old (that is how companions get spotted).
-// audience is Public or Subscriber. The script's guess is: a companion post is a subscriber
-// post. Type over it on any row; only Public posts are ranked.
+// audience is Public or Subscriber, read from Facebook's own privacy setting on each post.
+// Only Public posts are ranked. A subscriber post is always in the Companion lane.
 // ===========================================================================
 function figureNames_() {
   let t = readTable_(WA2.TAB.PORTRAITS, 1).rows.map(function (r) { return r['Figure']; });
@@ -743,7 +764,7 @@ function syncPosts_(full) {
     if (!r.title && p.title) r.title = p.title;
     if (!r.caption_start) r.caption_start = String(p.message || '').replace(/\s+/g, ' ').trim().slice(0, 100);
     postKeys_(r).forEach(function (k) { byKey[k] = r; });
-    ctx[id] = { text: p.message, reactions: p.reactions };
+    ctx[id] = { text: p.message, reactions: p.reactions, sub: p.sub };
   });
 
   // 2. First build only: carry over what the old Posted Log and Portrait Tracker know.
@@ -776,6 +797,10 @@ function syncPosts_(full) {
       tr.getRange(3, 1, tr.getLastRow() - 2, 13).getValues().forEach(function (v) {
         if (!v[0] || !v[12]) return;
         const r = postKeys_({ post_id: String(v[12]) }).map(function (k) { return byKey[k]; }).filter(Boolean)[0];
+        // The old tracker matched a few figures to the wrong post (Greb and Heisman pointed at
+        // another night's companion). Only trust its match when it names the same calendar day.
+        const said = isDate_(v[2]) ? Utilities.formatDate(v[2], WA2.TZ, 'yyyy-MM-dd') : String(v[2] || '').slice(0, 10);
+        if (r && said && Utilities.formatDate(new Date(r.posted_at), WA2.TZ, 'yyyy-MM-dd') !== said) return;
         if (r) r.figure = String(v[0]).trim();
       });
     }
@@ -818,7 +843,7 @@ function syncPosts_(full) {
   const all = rows.map(info);
   const inScope = all.filter(function (x) { return full || x.age < 96 || !x.r.lane; });
   const pairs = pairCompanions_(all.filter(function (x) { return full || x.age < 100; }).map(function (x) {
-    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced };
+    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced, sub: x.c.sub };
   }));
   const decide = function (x) {
     const r = x.r, text = x.c.text || r.caption_start;
@@ -831,7 +856,8 @@ function syncPosts_(full) {
       r.auto_lane = r.lane;
       r.companion_of = comp ? pairs[r.post_id] : '';
     }
-    if (!r.audience || r.audience === guessBefore) r.audience = audienceFor_(r.lane);
+    if (x.c.sub !== undefined) r.audience = x.c.sub ? AUD.SUB : AUD.PUBLIC;   // Facebook's own answer wins
+    else if (!r.audience || r.audience === guessBefore) r.audience = audienceFor_(r.lane);
     if (!r.format) r.format = formatFor_({ media_type: r.media_type, duration_sec: r.duration_sec, title: r.title, text: text });
   };
   inScope.forEach(decide);

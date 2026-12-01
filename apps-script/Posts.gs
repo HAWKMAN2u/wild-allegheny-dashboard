@@ -3,8 +3,8 @@
 // You can type over format, lane, title, subject, figure and notes. The script
 // only fills blanks (type a dash in figure to say "no figure"), except that it may re-decide a lane it chose itself while
 // the post is under four days old (that is how companions get spotted).
-// audience is Public or Subscriber. The script's guess is: a companion post is a subscriber
-// post. Type over it on any row; only Public posts are ranked.
+// audience is Public or Subscriber, read from Facebook's own privacy setting on each post.
+// Only Public posts are ranked. A subscriber post is always in the Companion lane.
 // ===========================================================================
 function figureNames_() {
   let t = readTable_(WA2.TAB.PORTRAITS, 1).rows.map(function (r) { return r['Figure']; });
@@ -46,7 +46,7 @@ function syncPosts_(full) {
     if (!r.title && p.title) r.title = p.title;
     if (!r.caption_start) r.caption_start = String(p.message || '').replace(/\s+/g, ' ').trim().slice(0, 100);
     postKeys_(r).forEach(function (k) { byKey[k] = r; });
-    ctx[id] = { text: p.message, reactions: p.reactions };
+    ctx[id] = { text: p.message, reactions: p.reactions, sub: p.sub };
   });
 
   // 2. First build only: carry over what the old Posted Log and Portrait Tracker know.
@@ -79,6 +79,10 @@ function syncPosts_(full) {
       tr.getRange(3, 1, tr.getLastRow() - 2, 13).getValues().forEach(function (v) {
         if (!v[0] || !v[12]) return;
         const r = postKeys_({ post_id: String(v[12]) }).map(function (k) { return byKey[k]; }).filter(Boolean)[0];
+        // The old tracker matched a few figures to the wrong post (Greb and Heisman pointed at
+        // another night's companion). Only trust its match when it names the same calendar day.
+        const said = isDate_(v[2]) ? Utilities.formatDate(v[2], WA2.TZ, 'yyyy-MM-dd') : String(v[2] || '').slice(0, 10);
+        if (r && said && Utilities.formatDate(new Date(r.posted_at), WA2.TZ, 'yyyy-MM-dd') !== said) return;
         if (r) r.figure = String(v[0]).trim();
       });
     }
@@ -121,7 +125,7 @@ function syncPosts_(full) {
   const all = rows.map(info);
   const inScope = all.filter(function (x) { return full || x.age < 96 || !x.r.lane; });
   const pairs = pairCompanions_(all.filter(function (x) { return full || x.age < 100; }).map(function (x) {
-    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced };
+    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced, sub: x.c.sub };
   }));
   const decide = function (x) {
     const r = x.r, text = x.c.text || r.caption_start;
@@ -134,7 +138,8 @@ function syncPosts_(full) {
       r.auto_lane = r.lane;
       r.companion_of = comp ? pairs[r.post_id] : '';
     }
-    if (!r.audience || r.audience === guessBefore) r.audience = audienceFor_(r.lane);
+    if (x.c.sub !== undefined) r.audience = x.c.sub ? AUD.SUB : AUD.PUBLIC;   // Facebook's own answer wins
+    else if (!r.audience || r.audience === guessBefore) r.audience = audienceFor_(r.lane);
     if (!r.format) r.format = formatFor_({ media_type: r.media_type, duration_sec: r.duration_sec, title: r.title, text: text });
   };
   inScope.forEach(decide);

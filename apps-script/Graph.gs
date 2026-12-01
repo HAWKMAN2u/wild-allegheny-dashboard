@@ -6,6 +6,9 @@
 const G_BASE = 'https://graph.facebook.com/' + WA2.GRAPH + '/';
 const G_POST_FIELDS = 'id,created_time,permalink_url,message,attachments{media_type,type,title,target{id}},' +
   'reactions.summary(total_count),comments.summary(true),shares';
+// privacy.description reads "Subscribers only" on subscriber posts and "Public" on the rest.
+// Proven on this page 2026-12-01 (Audience Probe tab): 30 of 30 posts matched.
+const G_PRIVACY = ',privacy';
 const G_ENGAGE_FIELDS = 'reactions.summary(total_count),comments.summary(true),shares';
 const G_VIDEO_METRICS = ['post_media_view', 'post_video_views', 'post_video_views_unique',
   'post_video_avg_time_watched', 'post_video_view_time'];
@@ -53,13 +56,16 @@ function fetchFbPosts_(sinceDays) {
   const tok = '&access_token=' + encodeURIComponent(token_());
   const since = sinceDays ? '&since=' + Math.floor((Date.now() - sinceDays * 86400000) / 1000) : '';
   let edge = 'published_posts';
-  let url = G_BASE + pageId_() + '/' + edge + '?fields=' + encodeURIComponent(G_POST_FIELDS) + '&limit=50' + since + tok;
+  let withPrivacy = true;
+  const listUrl = function () { return G_BASE + pageId_() + '/' + edge + '?fields=' + encodeURIComponent(G_POST_FIELDS + (withPrivacy ? G_PRIVACY : '')) + '&limit=50' + since + tok; };
+  let url = listUrl();
   const out = [];
   let pages = 0;
   while (url && pages < 30) {
     const r = gGet_(url);
     if (r.code !== 200) {
-      if (edge === 'published_posts' && pages === 0) { edge = 'posts'; url = url.replace('/published_posts?', '/posts?'); continue; }
+      if (pages === 0 && withPrivacy) { withPrivacy = false; url = listUrl(); continue; }
+      if (edge === 'published_posts' && pages === 0) { edge = 'posts'; url = listUrl(); continue; }
       throw new Error('Graph ' + r.code + ' listing posts: ' + scrub_(r.text).slice(0, 300));
     }
     const body = JSON.parse(r.text);
@@ -71,6 +77,7 @@ function fetchFbPosts_(sinceDays) {
       out.push({
         id: String(p.id), time: gDate_(p.created_time), link: link, message: p.message || '',
         media_type: mt, title: mt === 'video' ? String(att.title || '').trim() : '',
+        sub: (p.privacy && p.privacy.description) ? /subscriber/i.test(p.privacy.description) : undefined,
         video_id: mt === 'video' ? (m ? m[1] : String((att.target && att.target.id) || '')) : '',
         reactions: (p.reactions && p.reactions.summary && p.reactions.summary.total_count) || 0,
         comments: (p.comments && p.comments.summary && p.comments.summary.total_count) || 0,

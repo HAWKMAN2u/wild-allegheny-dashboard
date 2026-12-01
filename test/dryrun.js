@@ -64,7 +64,7 @@ const ctx = {
   SpreadsheetApp: { openById: () => ss, WrapStrategy: { CLIP: 'CLIP' } },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in P ? P[k] : null), setProperty: (k, v) => { P[k] = String(v); }, deleteProperty: k => { delete P[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-  Utilities: { sleep: ms => { sleeps += ms; }, formatDate: (d, tz, f) => { if (f !== 'H') throw new Error('fmt'); return String((d.getUTCHours() + 19) % 24); } },
+  Utilities: { sleep: ms => { sleeps += ms; }, formatDate: (d, tz, f) => { const e = new RealDate(d.getTime() - 5 * 3600000); if (f === 'H') return String(e.getUTCHours()); if (f === 'yyyy-MM-dd') return e.toISOString().slice(0, 10); throw new Error('fmt'); } },
   ScriptApp: { getProjectTriggers: () => [], newTrigger: () => { throw new Error('no triggers in dry run'); } },
   Logger: { log() {} },
   UrlFetchApp: { fetch: u => respond(u), fetchAll: reqs => reqs.map(q => respond(q.url)) }
@@ -94,7 +94,7 @@ src.forEach((r, i) => {
   if (i % 37 === 36) return;                       // a few old rows the page feed no longer has
   fake.posts.push({ id: story ? fid : '696063400256667_77' + i, created_time: r[0], permalink_url: r[5], message: r[6] + ' and the rest of the caption.',
     attachments: { data: [{ media_type: mt, title: '', target: { id: vidm ? vidm[1] : '5' + i } }] },
-    reactions: { summary: { total_count: Number(r[11]) || 0 } }, comments: { summary: { total_count: 1 } }, shares: { count: 1 },
+    privacy: { description: (Number(r[11]) || 0) === 0 && i % 2 ? 'Subscribers only' : 'Public', value: 'x' }, reactions: { summary: { total_count: Number(r[11]) || 0 } }, comments: { summary: { total_count: 1 } }, shares: { count: 1 },
     _mt: mt, _r: Number(r[11]) || 0, _vid: mt === 'video' ? (vidm ? vidm[1] : '5' + i) : null });
 });
 fake.posts.sort((a, b) => a.created_time < b.created_time ? 1 : -1);
@@ -102,7 +102,7 @@ const tr = new Sheet('Portrait Tracker'); sheets['Portrait Tracker'] = tr;
 tr.d.push(['note'], ['Figure', 'Status', 'Posted (ET)', 'FB reactions (log)', 'Package / where it lives', 'Hard dates', 'Next hard date', 'Days out', 'Planned slot', 'Local tie', 'Photo source', 'Notes', 'Post ID (main public post)']);
 const heis = src.find(r => /Heisman/.test(r[6])), hi = src.indexOf(heis);
 const heisComp = src.find(r => r !== heis && Math.abs(Date.parse(r[0].replace(/(\d\d)(\d\d)$/, '$1:$2')) - Date.parse(heis[0].replace(/(\d\d)(\d\d)$/, '$1:$2'))) < 90 * 60000);
-tr.d.push(['John Heisman', 'Posted', '', '', 'Gmail draft', 'born Oct 23, 1869; died Oct 3, 1936', new RealDate(2026, 11, 10), '', '', 'Titusville', '', '', heisComp ? 'FB:' + heisComp[4] : '']);
+tr.d.push(['John Heisman', 'Posted', '2026-10-23', '', 'Gmail draft', 'born Oct 23, 1869; died Oct 3, 1936', new RealDate(2026, 11, 10), '', '', 'Titusville', '', '', heisComp ? 'FB:' + heisComp[4] : '']);
 tr.d.push(['Honus Wagner', 'Packaged', '', '', 'Gmail draft, Nov 16', 'Died Dec 6, 1955; born Feb 24, 1874', new RealDate(2026, 11, 6), '', '', 'Carnegie', '', 'Next build', '']);
 tr.d.push(['Nessmuk (George Washington Sears)', 'Posted', '', '', '', 'Born Dec 2, 1821', new RealDate(2026, 10, 2), '', '', 'Wellsboro', '', '', 'FB:manual_reel_1470039598502963']);
 tr.d.push(['Nikola Tesla', 'Idea', '', '', 'None', 'Died Jan 7, 1943', '', '', '', '', '', '', '']);
@@ -112,6 +112,7 @@ const out = {};
 out.step1 = ctx.step1_build();
 const calls1 = fetchLog.length;
 out.step2 = ctx.step2_refreshNow();
+out.reread = ctx.step2b_rereadAllPosts();
 out.hourly = ctx.hourlyTick();
 console.log(JSON.stringify(out, null, 1));
 console.log('simulated pause seconds', sleeps / 1000); console.log('graph calls: build', calls1, 'total', fetchLog.length, '| token leaked into sheets:', JSON.stringify(Object.values(sheets).map(s => s.d)).includes('SECRET'));

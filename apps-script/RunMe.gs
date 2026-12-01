@@ -3,6 +3,7 @@
 //
 //   step1_build          Builds everything on the TEST COPY. Safe to run again.
 //   step2_refreshNow     Fresh numbers, portraits and dashboard, right now.
+//   step2b_rereadAllPosts Re-reads every post (lanes, figures, audience). Not the numbers.
 //   step3_turnOnSchedule Hourly snapshots plus one full refresh at 5:30 AM.
 //   checkStatus          Shows which workbook, which jobs, what is switched on.
 //   turnOffSchedule      Stops this project's jobs. Touches nothing else.
@@ -39,11 +40,19 @@ function step2_refreshNow() {
   return guarded_('step2_refreshNow', function () {
     ensureTabs_();
     const res = { posts: syncPosts_(false) };
-    try { res.audience_test = probeAudience_(); } catch (e) { res.audience_test = 'failed: ' + scrub_(String(e)).slice(0, 150); }
     res.metrics = refreshAllMetrics_();
     res.portraits = updatePortraits_();
     res.dashboard = buildDashboard_();
     return res;
+  });
+}
+
+// Re-reads every post on the page (not the numbers). Use after a code change that affects
+// lanes, figures or audience. About one minute.
+function step2b_rereadAllPosts() {
+  return guarded_('step2b_rereadAllPosts', function () {
+    ensureTabs_();
+    return { posts: syncPosts_(true), metrics_rows: writeMetrics_(readTable_(WA2.TAB.POSTS, 1).rows, {}), portraits: updatePortraits_(), dashboard: buildDashboard_() };
   });
 }
 

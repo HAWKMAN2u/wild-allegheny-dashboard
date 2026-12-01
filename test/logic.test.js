@@ -66,4 +66,10 @@ assert.strictEqual(L.nextHardDate_('See package', new Date()), null);
 
 assert.strictEqual(L.audienceFor_('Companion'), 'Subscriber');
 assert.strictEqual(L.audienceFor_('Portrait'), 'Public');
+c = L.pairCompanions_([   // Facebook's answer beats the reactions guess
+  { id: 'm', platform: 'FB', time: 0, media_type: 'video', reactions: 0, age_hours: 900, sub: false },
+  { id: 's', platform: 'FB', time: 60000, media_type: 'photo', reactions: 40, age_hours: 900, sub: true },
+  { id: 'pub', platform: 'FB', time: 120000, media_type: 'photo', reactions: 0, age_hours: 900, sub: false },
+  { id: 'lone', platform: 'FB', time: 50 * H, media_type: 'photo', reactions: 9, age_hours: 800, sub: true }]);
+assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), { s: 'm', lone: '' });
 console.log('all logic tests pass');
