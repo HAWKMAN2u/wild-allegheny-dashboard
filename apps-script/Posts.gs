@@ -97,8 +97,12 @@ function syncPosts_(full) {
   // 4. Clip lengths for videos that do not have one yet.
   const need = rows.filter(function (r) { return r.platform === 'FB' && r.video_id && r.duration_sec === '' && (full || ctx[r.post_id]); });
   if (need.length) {
-    const lens = fetchVideoLengths_(need.map(function (r) { return String(r.video_id); }));
-    need.forEach(function (r) { if (lens[r.video_id] !== undefined) r.duration_sec = lens[r.video_id]; });
+    // Clip length is a nicety. If Meta or the rate limit refuses, carry on and fill it next run.
+    try {
+      const some = need.slice(0, 120);
+      const lens = fetchVideoLengths_(some.map(function (r) { return String(r.video_id); }));
+      some.forEach(function (r) { if (lens[r.video_id] !== undefined) r.duration_sec = lens[r.video_id]; });
+    } catch (e) { log_('syncPosts', 'clip lengths skipped', String(e)); }
   }
 
   // 5. Lanes. Reactions for older rows come from the Metrics tab.

@@ -60,7 +60,7 @@ function refreshAllMetrics_() {
   const fresh = {};
   let done = 0;
   for (let i = 0; i < order.length; i += 25) {
-    if (Date.now() - started > WA2.BUDGET_MS) break;
+    if (Date.now() - RUN_STARTED > WA2.BUDGET_MS) break;
     const batch = order.slice(i, i + 25);
     const got = fetchMetricsFor_(batch);
     Object.keys(got).forEach(function (k) { fresh[k] = got[k]; });

@@ -28,15 +28,12 @@ function step1_build() {
     const newestVideo = readTable_(WA2.TAB.POSTS, 1).rows.filter(function (r) { return r.platform === 'FB' && r.media_type === 'video' && /^FB:\d+_\d+$/.test(r.post_id); })[0];
     if (newestVideo) res.reach_metric = probeReachMetric_(String(newestVideo.post_id).replace('FB:', ''));
     res.metrics = refreshAllMetrics_();
-    res.lanes_after_numbers = syncPostsLanesOnly_();
+    res.lanes_after_numbers = syncPosts_(false).posts;
     res.portraits = updatePortraits_();
     res.dashboard = buildDashboard_();
     return res;
   });
 }
-
-// Companion spotting needs reaction counts, which arrive with the first metrics pull.
-function syncPostsLanesOnly_() { return syncPosts_(true).posts; }
 
 function step2_refreshNow() {
   return guarded_('step2_refreshNow', function () {

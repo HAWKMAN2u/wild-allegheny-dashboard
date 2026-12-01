@@ -28,15 +28,12 @@ function step1_build() {
     const newestVideo = readTable_(WA2.TAB.POSTS, 1).rows.filter(function (r) { return r.platform === 'FB' && r.media_type === 'video' && /^FB:\d+_\d+$/.test(r.post_id); })[0];
     if (newestVideo) res.reach_metric = probeReachMetric_(String(newestVideo.post_id).replace('FB:', ''));
     res.metrics = refreshAllMetrics_();
-    res.lanes_after_numbers = syncPostsLanesOnly_();
+    res.lanes_after_numbers = syncPosts_(false).posts;
     res.portraits = updatePortraits_();
     res.dashboard = buildDashboard_();
     return res;
   });
 }
-
-// Companion spotting needs reaction counts, which arrive with the first metrics pull.
-function syncPostsLanesOnly_() { return syncPosts_(true).posts; }
 
 function step2_refreshNow() {
   return guarded_('step2_refreshNow', function () {
@@ -110,7 +107,7 @@ const WA2 = {
   PAGE_ID: '696063400256667',
   TEST_SHEET_ID: '1DVBg3kmoQ-rbfFTAd6HJSmirt0wsWqOEgrkKL5HVeGg',
   LIVE_SHEET_ID: '12nbnpzAchKLagsVo9MMFAebBIBlr0cmI7QyqVlnjFGI',
-  BUDGET_MS: 270 * 1000,
+  BUDGET_MS: 230 * 1000,   // measured from the start of the whole run; Google stops a run at 360 s
   TAB: { POSTS: 'Posts', METRICS: 'Metrics', SNAPS: 'Post Snapshots', PORTRAITS: 'Portraits',
          DASH: 'Dashboard', RUNLOG: 'Run Log', OLD_LOG: 'Posted Log', OLD_TRACKER: 'Portrait Tracker' }
 };
@@ -148,6 +145,7 @@ const PORT_H = ['Figure', 'Status', 'Plan status', 'Package / where it lives', '
   'Avg watch sec', 'Score', '24h views', '72h views', '10d views', '3mo views'];
 const PORT_AUTO_FROM = 12;   // column L onward is written by the script
 
+const RUN_STARTED = Date.now();
 function props_() { return PropertiesService.getScriptProperties(); }
 function ss_() { return SpreadsheetApp.openById(props_().getProperty('WA2_SHEET_ID') || WA2.TEST_SHEET_ID); }
 function isLive_() { return (props_().getProperty('WA2_SHEET_ID') || WA2.TEST_SHEET_ID) === WA2.LIVE_SHEET_ID; }
@@ -440,11 +438,22 @@ function gGet_(url) {
   const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   return { code: r.getResponseCode(), text: r.getContentText() };
 }
+// Google limits how fast one script may call one host, so requests go out ten at a time
+// with a one second pause, and a refused batch waits and tries again.
 function gAll_(urls) {
   const out = [];
-  for (let i = 0; i < urls.length; i += 40) {
-    const res = UrlFetchApp.fetchAll(urls.slice(i, i + 40).map(function (u) { return { url: u, muteHttpExceptions: true }; }));
+  for (let i = 0; i < urls.length; i += 10) {
+    const batch = urls.slice(i, i + 10).map(function (u) { return { url: u, muteHttpExceptions: true }; });
+    let res = null;
+    for (let attempt = 0; attempt < 4 && !res; attempt++) {
+      try { res = UrlFetchApp.fetchAll(batch); }
+      catch (e) {
+        if (attempt === 3 || !/too many times|rateMax/i.test(String(e))) throw e;
+        Utilities.sleep(5000 * (attempt + 1));
+      }
+    }
     res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+    if (i + 10 < urls.length) Utilities.sleep(1000);
   }
   return out;
 }
@@ -740,8 +749,12 @@ function syncPosts_(full) {
   // 4. Clip lengths for videos that do not have one yet.
   const need = rows.filter(function (r) { return r.platform === 'FB' && r.video_id && r.duration_sec === '' && (full || ctx[r.post_id]); });
   if (need.length) {
-    const lens = fetchVideoLengths_(need.map(function (r) { return String(r.video_id); }));
-    need.forEach(function (r) { if (lens[r.video_id] !== undefined) r.duration_sec = lens[r.video_id]; });
+    // Clip length is a nicety. If Meta or the rate limit refuses, carry on and fill it next run.
+    try {
+      const some = need.slice(0, 120);
+      const lens = fetchVideoLengths_(some.map(function (r) { return String(r.video_id); }));
+      some.forEach(function (r) { if (lens[r.video_id] !== undefined) r.duration_sec = lens[r.video_id]; });
+    } catch (e) { log_('syncPosts', 'clip lengths skipped', String(e)); }
   }
 
   // 5. Lanes. Reactions for older rows come from the Metrics tab.
@@ -852,7 +865,7 @@ function refreshAllMetrics_() {
   const fresh = {};
   let done = 0;
   for (let i = 0; i < order.length; i += 25) {
-    if (Date.now() - started > WA2.BUDGET_MS) break;
+    if (Date.now() - RUN_STARTED > WA2.BUDGET_MS) break;
     const batch = order.slice(i, i + 25);
     const got = fetchMetricsFor_(batch);
     Object.keys(got).forEach(function (k) { fresh[k] = got[k]; });

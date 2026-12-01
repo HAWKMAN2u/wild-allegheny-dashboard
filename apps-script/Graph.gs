@@ -19,11 +19,22 @@ function gGet_(url) {
   const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   return { code: r.getResponseCode(), text: r.getContentText() };
 }
+// Google limits how fast one script may call one host, so requests go out ten at a time
+// with a one second pause, and a refused batch waits and tries again.
 function gAll_(urls) {
   const out = [];
-  for (let i = 0; i < urls.length; i += 40) {
-    const res = UrlFetchApp.fetchAll(urls.slice(i, i + 40).map(function (u) { return { url: u, muteHttpExceptions: true }; }));
+  for (let i = 0; i < urls.length; i += 10) {
+    const batch = urls.slice(i, i + 10).map(function (u) { return { url: u, muteHttpExceptions: true }; });
+    let res = null;
+    for (let attempt = 0; attempt < 4 && !res; attempt++) {
+      try { res = UrlFetchApp.fetchAll(batch); }
+      catch (e) {
+        if (attempt === 3 || !/too many times|rateMax/i.test(String(e))) throw e;
+        Utilities.sleep(5000 * (attempt + 1));
+      }
+    }
     res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+    if (i + 10 < urls.length) Utilities.sleep(1000);
   }
   return out;
 }

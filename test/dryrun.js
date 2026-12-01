@@ -29,7 +29,7 @@ const sheets = {};
 const ss = { getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = new Sheet(n)) };
 const P = { FB_PAGE_ACCESS_TOKEN: 'SECRET' };
 const NOW = Date.parse('2026-12-01T12:00:00Z');
-const fetchLog = [];
+const fetchLog = []; let sleeps = 0;
 const fake = { posts: [], photoFails: true };
 
 function respond(url) {
@@ -64,7 +64,7 @@ const ctx = {
   SpreadsheetApp: { openById: () => ss, WrapStrategy: { CLIP: 'CLIP' } },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in P ? P[k] : null), setProperty: (k, v) => { P[k] = String(v); }, deleteProperty: k => { delete P[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-  Utilities: { formatDate: (d, tz, f) => { if (f !== 'H') throw new Error('fmt'); return String((d.getUTCHours() + 19) % 24); } },
+  Utilities: { sleep: ms => { sleeps += ms; }, formatDate: (d, tz, f) => { if (f !== 'H') throw new Error('fmt'); return String((d.getUTCHours() + 19) % 24); } },
   ScriptApp: { getProjectTriggers: () => [], newTrigger: () => { throw new Error('no triggers in dry run'); } },
   Logger: { log() {} },
   UrlFetchApp: { fetch: u => respond(u), fetchAll: reqs => reqs.map(q => respond(q.url)) }
@@ -114,7 +114,7 @@ const calls1 = fetchLog.length;
 out.step2 = ctx.step2_refreshNow();
 out.hourly = ctx.hourlyTick();
 console.log(JSON.stringify(out, null, 1));
-console.log('graph calls: build', calls1, 'total', fetchLog.length, '| token leaked into sheets:', JSON.stringify(Object.values(sheets).map(s => s.d)).includes('SECRET'));
+console.log('simulated pause seconds', sleeps / 1000); console.log('graph calls: build', calls1, 'total', fetchLog.length, '| token leaked into sheets:', JSON.stringify(Object.values(sheets).map(s => s.d)).includes('SECRET'));
 const posts = sheets['Posts'].d, H = posts[0];
 const lanes = {}; posts.slice(1).forEach(r => { lanes[r[H.indexOf('lane')]] = (lanes[r[H.indexOf('lane')]] || 0) + 1; });
 console.log('lanes', lanes, 'dupe ids', posts.length - 1 - new Set(posts.slice(1).map(r => r[0])).size);

@@ -13,7 +13,7 @@ const WA2 = {
   PAGE_ID: '696063400256667',
   TEST_SHEET_ID: '1DVBg3kmoQ-rbfFTAd6HJSmirt0wsWqOEgrkKL5HVeGg',
   LIVE_SHEET_ID: '12nbnpzAchKLagsVo9MMFAebBIBlr0cmI7QyqVlnjFGI',
-  BUDGET_MS: 270 * 1000,
+  BUDGET_MS: 230 * 1000,   // measured from the start of the whole run; Google stops a run at 360 s
   TAB: { POSTS: 'Posts', METRICS: 'Metrics', SNAPS: 'Post Snapshots', PORTRAITS: 'Portraits',
          DASH: 'Dashboard', RUNLOG: 'Run Log', OLD_LOG: 'Posted Log', OLD_TRACKER: 'Portrait Tracker' }
 };
@@ -51,6 +51,7 @@ const PORT_H = ['Figure', 'Status', 'Plan status', 'Package / where it lives', '
   'Avg watch sec', 'Score', '24h views', '72h views', '10d views', '3mo views'];
 const PORT_AUTO_FROM = 12;   // column L onward is written by the script
 
+const RUN_STARTED = Date.now();
 function props_() { return PropertiesService.getScriptProperties(); }
 function ss_() { return SpreadsheetApp.openById(props_().getProperty('WA2_SHEET_ID') || WA2.TEST_SHEET_ID); }
 function isLive_() { return (props_().getProperty('WA2_SHEET_ID') || WA2.TEST_SHEET_ID) === WA2.LIVE_SHEET_ID; }
