@@ -4,7 +4,8 @@
 //   step1_build          Builds everything on the TEST COPY. Safe to run again.
 //   step2_refreshNow     Fresh numbers, portraits and dashboard, right now.
 //   step2b_rereadAllPosts Re-reads every post (lanes, figures, audience). Not the numbers.
-//   step3_turnOnSchedule Hourly snapshots plus one full refresh at 5:30 AM.
+//   step3_turnOnSchedule Hourly snapshots, a full refresh about 4 AM, the email about 5 AM.
+//   step4_sendEmailNow   Sends the daily email right now.
 //   checkStatus          Shows which workbook, which jobs, what is switched on.
 //   turnOffSchedule      Stops this project's jobs. Touches nothing else.
 //
@@ -67,16 +68,18 @@ function hourlyTick() {
 function dailyRefresh() { return step2_refreshNow(); }
 
 function step3_turnOnSchedule() {
+  ensureTabs_();
   turnOffSchedule();
   ScriptApp.newTrigger('hourlyTick').timeBased().everyHours(1).create();
-  ScriptApp.newTrigger('dailyRefresh').timeBased().atHour(5).nearMinute(30).everyDays(1).inTimezone(WA2.TZ).create();
-  log_('step3_turnOnSchedule', 'ok', 'hourlyTick every hour; dailyRefresh at 5:30 AM Eastern');
+  ScriptApp.newTrigger('dailyRefresh').timeBased().atHour(4).nearMinute(0).everyDays(1).inTimezone(WA2.TZ).create();
+  ScriptApp.newTrigger('sendDailyEmail').timeBased().atHour(5).nearMinute(0).everyDays(1).inTimezone(WA2.TZ).create();
+  log_('step3_turnOnSchedule', 'ok', 'hourlyTick every hour; dailyRefresh about 4 AM Eastern; sendDailyEmail about 5 AM Eastern');
   return checkStatus();
 }
 
 function turnOffSchedule() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (['hourlyTick', 'dailyRefresh'].indexOf(t.getHandlerFunction()) > -1) ScriptApp.deleteTrigger(t);
+    if (['hourlyTick', 'dailyRefresh', 'sendDailyEmail'].indexOf(t.getHandlerFunction()) > -1) ScriptApp.deleteTrigger(t);
   });
 }
 
@@ -85,6 +88,7 @@ function checkStatus() {
     workbook: isLive_() ? 'LIVE workbook' : 'TEST COPY',
     facebook_token_present: !!props_().getProperty('FB_PAGE_ACCESS_TOKEN'),
     instagram: props_().getProperty('WA2_IG') === 'on' ? 'on' : 'off',
+    claude_key_present: !!props_().getProperty('CLAUDE_API_KEY'),
     reach_metric: props_().getProperty('WA2_FB_REACH_METRIC') || 'none found',
     jobs: ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); })
   };
@@ -93,11 +97,18 @@ function checkStatus() {
 }
 
 // Instagram uses the same page token. This checks the token can read it before switching it on.
-function turnOnInstagram() {
-  const n = fetchIgPosts_(3).length;
-  props_().setProperty('WA2_IG', 'on');
-  log_('turnOnInstagram', 'ok', 'read ' + n + ' recent Instagram posts');
-  return n;
+// stepIG1 only tests and reports to the Run Log. stepIG2 switches it on.
+function stepIG1_testInstagram() {
+  try { const r = testInstagram_(); log_('stepIG1_testInstagram', 'ok', JSON.stringify(r)); Logger.log(JSON.stringify(r, null, 2)); return r; }
+  catch (e) { log_('stepIG1_testInstagram', 'FAILED', String(e)); throw e; }
+}
+function stepIG2_turnOnInstagram() {
+  return guarded_('stepIG2_turnOnInstagram', function () {
+    if (props_().getProperty('WA2_IG_REEL_METRICS') === null) throw new Error('Run stepIG1_testInstagram first.');
+    props_().setProperty('WA2_IG', 'on');
+    ensureTabs_();
+    return { posts: syncPosts_(true), metrics: refreshAllMetrics_(), dashboard: buildDashboard_() };
+  });
 }
 function turnOffInstagram() { props_().deleteProperty('WA2_IG'); }
 

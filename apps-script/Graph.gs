@@ -197,7 +197,7 @@ function probeReachMetric_(storyId) {
   return found || 'none served';
 }
 
-// ---- Instagram. Off until turnOnInstagram() is run. Uses the same page token. ----
+// ---- Instagram. Off until stepIG2_turnOnInstagram is run. Uses the same page token. ----
 function igId_() {
   let id = props_().getProperty('IG_BUSINESS_ACCOUNT_ID');
   if (id) return id;
@@ -209,17 +209,37 @@ function igId_() {
   props_().setProperty('IG_BUSINESS_ACCOUNT_ID', id);
   return id;
 }
+// IG metric names by post kind. The defaults are from Meta's documentation as I last knew it
+// and are NOT yet proven on this account. stepIG1_testInstagram tests each name on a real post
+// and stores the ones that answer, so nothing unproven is asked for every day.
+const IG_REEL_CANDIDATES = ['views', 'reach', 'shares', 'ig_reels_avg_watch_time'];
+const IG_POST_CANDIDATES = ['views', 'reach', 'shares'];
+function igNames_(isVideo) {
+  const saved = props_().getProperty(isVideo ? 'WA2_IG_REEL_METRICS' : 'WA2_IG_POST_METRICS');
+  return saved !== null ? saved.split(',').filter(String) : (isVideo ? IG_REEL_CANDIDATES : IG_POST_CANDIDATES);
+}
+
 function fetchIgPosts_(limit) {
   const fields = 'id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count';
-  const r = gGet_(G_BASE + igId_() + '/media?fields=' + fields + '&limit=' + (limit || 50) + '&access_token=' + encodeURIComponent(token_()));
-  if (r.code !== 200) throw new Error('Instagram media list failed: ' + scrub_(r.text).slice(0, 200));
-  return (JSON.parse(r.text).data || []).map(function (p) {
-    const reel = p.media_product_type === 'REELS' || p.media_type === 'VIDEO';
-    return { id: String(p.id), time: gDate_(p.timestamp), link: p.permalink || '', message: p.caption || '',
-      media_type: reel ? 'video' : (p.media_type === 'CAROUSEL_ALBUM' ? 'album' : 'photo'),
-      reactions: p.like_count || 0, comments: p.comments_count || 0 };
-  });
+  let url = G_BASE + igId_() + '/media?fields=' + fields + '&limit=' + Math.min(limit || 50, 50) + '&access_token=' + encodeURIComponent(token_());
+  const out = [];
+  let pages = 0;
+  while (url && out.length < (limit || 50) && pages < 10) {
+    const r = gGet_(url);
+    if (r.code !== 200) throw new Error('Instagram media list failed (' + r.code + '): ' + scrub_(r.text).slice(0, 200));
+    const body = JSON.parse(r.text);
+    (body.data || []).forEach(function (p) {
+      const reel = p.media_product_type === 'REELS' || p.media_type === 'VIDEO';
+      out.push({ id: String(p.id), time: gDate_(p.timestamp), link: p.permalink || '', message: p.caption || '',
+        media_type: reel ? 'video' : (p.media_type === 'CAROUSEL_ALBUM' ? 'album' : 'photo'),
+        reactions: p.like_count || 0, comments: p.comments_count || 0 });
+    });
+    pages++;
+    url = (body.paging && body.paging.next) ? body.paging.next : null;
+  }
+  return out.slice(0, limit || 50);
 }
+
 function fetchIgMetrics_(items) {
   const tok = '&access_token=' + encodeURIComponent(token_());
   const out = {};
@@ -229,22 +249,47 @@ function fetchIgMetrics_(items) {
     const base = gGet_(G_BASE + id + '?fields=like_count,comments_count' + tok);
     if (base.code === 200) {
       const b = JSON.parse(base.text);
-      m.reactions = b.like_count || 0; m.comments = b.comments_count || 0;
-      m.served.push('reactions,comments=media fields like_count,comments_count');
+      if (typeof b.like_count === 'number') m.reactions = b.like_count;      // absent when likes are hidden: stays blank, not zero
+      if (typeof b.comments_count === 'number') m.comments = b.comments_count;
+      m.served.push('reactions,comments=ig media fields like_count,comments_count');
     } else notes.push('media ' + base.code);
-    const names = ['views', 'reach', 'shares'].concat(it.media_type === 'video' ? ['ig_reels_avg_watch_time'] : []);
+    const names = igNames_(it.media_type === 'video');
     const got = {};
-    const r = gGet_(G_BASE + id + '/insights?metric=' + names.join(',') + tok);
-    if (r.code === 200) absorb_(r.text, got);
-    else names.forEach(function (n) { const one = gGet_(G_BASE + id + '/insights?metric=' + n + tok); if (one.code === 200) absorb_(one.text, got); });
+    if (names.length) {
+      const r = gGet_(G_BASE + id + '/insights?metric=' + names.join(',') + tok);
+      if (r.code === 200) absorb_(r.text, got);
+      else { notes.push('insights ' + r.code); names.forEach(function (n) { const one = gGet_(G_BASE + id + '/insights?metric=' + n + tok); if (one.code === 200) absorb_(one.text, got); }); }
+    }
     if (typeof got.views === 'number') { m.views = got.views; m.served.push('views=ig insights/views'); }
     if (typeof got.reach === 'number') { m.reach = got.reach; m.served.push('reach=ig insights/reach'); }
     if (typeof got.shares === 'number') { m.shares = got.shares; m.served.push('shares=ig insights/shares'); }
-    if (typeof got.ig_reels_avg_watch_time === 'number') { m.avg_watch_sec = Math.round(got.ig_reels_avg_watch_time) / 1000; m.served.push('avg_watch_sec=ig insights/ig_reels_avg_watch_time'); }
+    if (typeof got.ig_reels_avg_watch_time === 'number') { m.avg_watch_sec = Math.round(got.ig_reels_avg_watch_time) / 1000; m.served.push('avg_watch_sec=ig insights/ig_reels_avg_watch_time (ms to seconds)'); }
     m.served = m.served.join(' '); m.note = notes.join('; ');
     out[it.post_id] = m;
   });
   return out;
+}
+
+// Tests Instagram on real posts before anything is switched on: can the token list the
+// posts, and which metric names answer for a reel and for a photo. Stores what answered.
+function testInstagram_() {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const posts = fetchIgPosts_(25);
+  const report = { posts_listed: posts.length };
+  [['reel', true, IG_REEL_CANDIDATES, 'WA2_IG_REEL_METRICS'], ['photo', false, IG_POST_CANDIDATES, 'WA2_IG_POST_METRICS']].forEach(function (k) {
+    const sample = posts.filter(function (p) { return (p.media_type === 'video') === k[1]; })[0];
+    if (!sample) { report[k[0]] = 'no recent ' + k[0] + ' to test'; return; }
+    const ok = [], bad = [];
+    k[2].forEach(function (n) {
+      const r = gGet_(G_BASE + sample.id + '/insights?metric=' + n + tok);
+      const got = {};
+      if (r.code === 200) absorb_(r.text, got);
+      if (typeof got[n] === 'number') ok.push(n + '=' + got[n]); else bad.push(n + ' (' + r.code + ')');
+    });
+    props_().setProperty(k[3], ok.map(function (x) { return x.split('=')[0]; }).join(','));
+    report[k[0]] = { tested_on: sample.link, answered: ok, not_answered: bad };
+  });
+  return report;
 }
 
 // ---- One-time test: does Facebook say which posts are subscriber-only? ----

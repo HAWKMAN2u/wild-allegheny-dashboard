@@ -4,7 +4,8 @@
 //   step1_build          Builds everything on the TEST COPY. Safe to run again.
 //   step2_refreshNow     Fresh numbers, portraits and dashboard, right now.
 //   step2b_rereadAllPosts Re-reads every post (lanes, figures, audience). Not the numbers.
-//   step3_turnOnSchedule Hourly snapshots plus one full refresh at 5:30 AM.
+//   step3_turnOnSchedule Hourly snapshots, a full refresh about 4 AM, the email about 5 AM.
+//   step4_sendEmailNow   Sends the daily email right now.
 //   checkStatus          Shows which workbook, which jobs, what is switched on.
 //   turnOffSchedule      Stops this project's jobs. Touches nothing else.
 //
@@ -67,16 +68,18 @@ function hourlyTick() {
 function dailyRefresh() { return step2_refreshNow(); }
 
 function step3_turnOnSchedule() {
+  ensureTabs_();
   turnOffSchedule();
   ScriptApp.newTrigger('hourlyTick').timeBased().everyHours(1).create();
-  ScriptApp.newTrigger('dailyRefresh').timeBased().atHour(5).nearMinute(30).everyDays(1).inTimezone(WA2.TZ).create();
-  log_('step3_turnOnSchedule', 'ok', 'hourlyTick every hour; dailyRefresh at 5:30 AM Eastern');
+  ScriptApp.newTrigger('dailyRefresh').timeBased().atHour(4).nearMinute(0).everyDays(1).inTimezone(WA2.TZ).create();
+  ScriptApp.newTrigger('sendDailyEmail').timeBased().atHour(5).nearMinute(0).everyDays(1).inTimezone(WA2.TZ).create();
+  log_('step3_turnOnSchedule', 'ok', 'hourlyTick every hour; dailyRefresh about 4 AM Eastern; sendDailyEmail about 5 AM Eastern');
   return checkStatus();
 }
 
 function turnOffSchedule() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (['hourlyTick', 'dailyRefresh'].indexOf(t.getHandlerFunction()) > -1) ScriptApp.deleteTrigger(t);
+    if (['hourlyTick', 'dailyRefresh', 'sendDailyEmail'].indexOf(t.getHandlerFunction()) > -1) ScriptApp.deleteTrigger(t);
   });
 }
 
@@ -85,6 +88,7 @@ function checkStatus() {
     workbook: isLive_() ? 'LIVE workbook' : 'TEST COPY',
     facebook_token_present: !!props_().getProperty('FB_PAGE_ACCESS_TOKEN'),
     instagram: props_().getProperty('WA2_IG') === 'on' ? 'on' : 'off',
+    claude_key_present: !!props_().getProperty('CLAUDE_API_KEY'),
     reach_metric: props_().getProperty('WA2_FB_REACH_METRIC') || 'none found',
     jobs: ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); })
   };
@@ -93,11 +97,18 @@ function checkStatus() {
 }
 
 // Instagram uses the same page token. This checks the token can read it before switching it on.
-function turnOnInstagram() {
-  const n = fetchIgPosts_(3).length;
-  props_().setProperty('WA2_IG', 'on');
-  log_('turnOnInstagram', 'ok', 'read ' + n + ' recent Instagram posts');
-  return n;
+// stepIG1 only tests and reports to the Run Log. stepIG2 switches it on.
+function stepIG1_testInstagram() {
+  try { const r = testInstagram_(); log_('stepIG1_testInstagram', 'ok', JSON.stringify(r)); Logger.log(JSON.stringify(r, null, 2)); return r; }
+  catch (e) { log_('stepIG1_testInstagram', 'FAILED', String(e)); throw e; }
+}
+function stepIG2_turnOnInstagram() {
+  return guarded_('stepIG2_turnOnInstagram', function () {
+    if (props_().getProperty('WA2_IG_REEL_METRICS') === null) throw new Error('Run stepIG1_testInstagram first.');
+    props_().setProperty('WA2_IG', 'on');
+    ensureTabs_();
+    return { posts: syncPosts_(true), metrics: refreshAllMetrics_(), dashboard: buildDashboard_() };
+  });
 }
 function turnOffInstagram() { props_().deleteProperty('WA2_IG'); }
 
@@ -133,7 +144,7 @@ const POSTS_H = ['post_id', 'platform', 'posted_at', 'format', 'lane', 'title', 
 // Metrics: row 1 is the column name, row 2 is the exact source of that number.
 const METRICS_H = ['post_id', 'posted_at', 'lane', 'format', 'label', 'updated_at', 'age_hours',
   'views', 'views_3s', 'hook_rate', 'unique_viewers_3s', 'reach', 'reactions', 'comments', 'shares',
-  'follows', 'avg_watch_sec', 'watch_time_sec', 'duration_sec', 'score', 'served', 'fetch_note'];
+  'follows', 'avg_watch_sec', 'watch_time_sec', 'duration_sec', 'score', 'served', 'fetch_note', 'views_prev', 'views_prev_at'];
 const METRICS_SRC = ['', 'Posts tab', 'Posts tab', 'Posts tab', 'Posts tab', 'time of last pull', 'calculated',
   'FB: insights post_media_view, lifetime (the Business Suite Views number). IG: media insights views',
   'FB: insights post_video_views, lifetime (the narrower count the old log used)',
@@ -148,7 +159,8 @@ const METRICS_SRC = ['', 'Posts tab', 'Posts tab', 'Posts tab', 'Posts tab', 'ti
   'FB: insights post_video_view_time, ms to seconds',
   'FB: video object field length',
   'calculated: percentile vs other ranked posts. 40% views, 30% reactions, 30% shares',
-  'the exact metric that answered for each number on this row', 'problems on the last pull'];
+  'the exact metric that answered for each number on this row', 'problems on the last pull',
+  'the views number from an earlier pull, about a day back; used for "still climbing"', 'when that earlier pull was made'];
 
 const SNAP_H = ['post_id', 'label', 'window', 'captured_at', 'age_hours', 'views', 'views_3s', 'hook_rate',
   'unique_viewers_3s', 'reach', 'reactions', 'comments', 'shares', 'follows', 'avg_watch_sec', 'served'];
@@ -637,7 +649,7 @@ function probeReachMetric_(storyId) {
   return found || 'none served';
 }
 
-// ---- Instagram. Off until turnOnInstagram() is run. Uses the same page token. ----
+// ---- Instagram. Off until stepIG2_turnOnInstagram is run. Uses the same page token. ----
 function igId_() {
   let id = props_().getProperty('IG_BUSINESS_ACCOUNT_ID');
   if (id) return id;
@@ -649,17 +661,37 @@ function igId_() {
   props_().setProperty('IG_BUSINESS_ACCOUNT_ID', id);
   return id;
 }
+// IG metric names by post kind. The defaults are from Meta's documentation as I last knew it
+// and are NOT yet proven on this account. stepIG1_testInstagram tests each name on a real post
+// and stores the ones that answer, so nothing unproven is asked for every day.
+const IG_REEL_CANDIDATES = ['views', 'reach', 'shares', 'ig_reels_avg_watch_time'];
+const IG_POST_CANDIDATES = ['views', 'reach', 'shares'];
+function igNames_(isVideo) {
+  const saved = props_().getProperty(isVideo ? 'WA2_IG_REEL_METRICS' : 'WA2_IG_POST_METRICS');
+  return saved !== null ? saved.split(',').filter(String) : (isVideo ? IG_REEL_CANDIDATES : IG_POST_CANDIDATES);
+}
+
 function fetchIgPosts_(limit) {
   const fields = 'id,caption,media_type,media_product_type,permalink,timestamp,like_count,comments_count';
-  const r = gGet_(G_BASE + igId_() + '/media?fields=' + fields + '&limit=' + (limit || 50) + '&access_token=' + encodeURIComponent(token_()));
-  if (r.code !== 200) throw new Error('Instagram media list failed: ' + scrub_(r.text).slice(0, 200));
-  return (JSON.parse(r.text).data || []).map(function (p) {
-    const reel = p.media_product_type === 'REELS' || p.media_type === 'VIDEO';
-    return { id: String(p.id), time: gDate_(p.timestamp), link: p.permalink || '', message: p.caption || '',
-      media_type: reel ? 'video' : (p.media_type === 'CAROUSEL_ALBUM' ? 'album' : 'photo'),
-      reactions: p.like_count || 0, comments: p.comments_count || 0 };
-  });
+  let url = G_BASE + igId_() + '/media?fields=' + fields + '&limit=' + Math.min(limit || 50, 50) + '&access_token=' + encodeURIComponent(token_());
+  const out = [];
+  let pages = 0;
+  while (url && out.length < (limit || 50) && pages < 10) {
+    const r = gGet_(url);
+    if (r.code !== 200) throw new Error('Instagram media list failed (' + r.code + '): ' + scrub_(r.text).slice(0, 200));
+    const body = JSON.parse(r.text);
+    (body.data || []).forEach(function (p) {
+      const reel = p.media_product_type === 'REELS' || p.media_type === 'VIDEO';
+      out.push({ id: String(p.id), time: gDate_(p.timestamp), link: p.permalink || '', message: p.caption || '',
+        media_type: reel ? 'video' : (p.media_type === 'CAROUSEL_ALBUM' ? 'album' : 'photo'),
+        reactions: p.like_count || 0, comments: p.comments_count || 0 });
+    });
+    pages++;
+    url = (body.paging && body.paging.next) ? body.paging.next : null;
+  }
+  return out.slice(0, limit || 50);
 }
+
 function fetchIgMetrics_(items) {
   const tok = '&access_token=' + encodeURIComponent(token_());
   const out = {};
@@ -669,22 +701,47 @@ function fetchIgMetrics_(items) {
     const base = gGet_(G_BASE + id + '?fields=like_count,comments_count' + tok);
     if (base.code === 200) {
       const b = JSON.parse(base.text);
-      m.reactions = b.like_count || 0; m.comments = b.comments_count || 0;
-      m.served.push('reactions,comments=media fields like_count,comments_count');
+      if (typeof b.like_count === 'number') m.reactions = b.like_count;      // absent when likes are hidden: stays blank, not zero
+      if (typeof b.comments_count === 'number') m.comments = b.comments_count;
+      m.served.push('reactions,comments=ig media fields like_count,comments_count');
     } else notes.push('media ' + base.code);
-    const names = ['views', 'reach', 'shares'].concat(it.media_type === 'video' ? ['ig_reels_avg_watch_time'] : []);
+    const names = igNames_(it.media_type === 'video');
     const got = {};
-    const r = gGet_(G_BASE + id + '/insights?metric=' + names.join(',') + tok);
-    if (r.code === 200) absorb_(r.text, got);
-    else names.forEach(function (n) { const one = gGet_(G_BASE + id + '/insights?metric=' + n + tok); if (one.code === 200) absorb_(one.text, got); });
+    if (names.length) {
+      const r = gGet_(G_BASE + id + '/insights?metric=' + names.join(',') + tok);
+      if (r.code === 200) absorb_(r.text, got);
+      else { notes.push('insights ' + r.code); names.forEach(function (n) { const one = gGet_(G_BASE + id + '/insights?metric=' + n + tok); if (one.code === 200) absorb_(one.text, got); }); }
+    }
     if (typeof got.views === 'number') { m.views = got.views; m.served.push('views=ig insights/views'); }
     if (typeof got.reach === 'number') { m.reach = got.reach; m.served.push('reach=ig insights/reach'); }
     if (typeof got.shares === 'number') { m.shares = got.shares; m.served.push('shares=ig insights/shares'); }
-    if (typeof got.ig_reels_avg_watch_time === 'number') { m.avg_watch_sec = Math.round(got.ig_reels_avg_watch_time) / 1000; m.served.push('avg_watch_sec=ig insights/ig_reels_avg_watch_time'); }
+    if (typeof got.ig_reels_avg_watch_time === 'number') { m.avg_watch_sec = Math.round(got.ig_reels_avg_watch_time) / 1000; m.served.push('avg_watch_sec=ig insights/ig_reels_avg_watch_time (ms to seconds)'); }
     m.served = m.served.join(' '); m.note = notes.join('; ');
     out[it.post_id] = m;
   });
   return out;
+}
+
+// Tests Instagram on real posts before anything is switched on: can the token list the
+// posts, and which metric names answer for a reel and for a photo. Stores what answered.
+function testInstagram_() {
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const posts = fetchIgPosts_(25);
+  const report = { posts_listed: posts.length };
+  [['reel', true, IG_REEL_CANDIDATES, 'WA2_IG_REEL_METRICS'], ['photo', false, IG_POST_CANDIDATES, 'WA2_IG_POST_METRICS']].forEach(function (k) {
+    const sample = posts.filter(function (p) { return (p.media_type === 'video') === k[1]; })[0];
+    if (!sample) { report[k[0]] = 'no recent ' + k[0] + ' to test'; return; }
+    const ok = [], bad = [];
+    k[2].forEach(function (n) {
+      const r = gGet_(G_BASE + sample.id + '/insights?metric=' + n + tok);
+      const got = {};
+      if (r.code === 200) absorb_(r.text, got);
+      if (typeof got[n] === 'number') ok.push(n + '=' + got[n]); else bad.push(n + ' (' + r.code + ')');
+    });
+    props_().setProperty(k[3], ok.map(function (x) { return x.split('=')[0]; }).join(','));
+    report[k[0]] = { tested_on: sample.link, answered: ok, not_answered: bad };
+  });
+  return report;
 }
 
 // ---- One-time test: does Facebook say which posts are subscriber-only? ----
@@ -843,7 +900,7 @@ function syncPosts_(full) {
   const all = rows.map(info);
   const inScope = all.filter(function (x) { return full || x.age < 96 || !x.r.lane; });
   const pairs = pairCompanions_(all.filter(function (x) { return full || x.age < 100; }).map(function (x) {
-    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced, sub: x.c.sub };
+    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced, sub: x.r.platform === 'IG' ? false : x.c.sub };
   }));
   const decide = function (x) {
     const r = x.r, text = x.c.text || r.caption_start;
@@ -918,6 +975,11 @@ function writeMetrics_(posts, fresh) {
     const m = old[r.post_id] || { post_id: r.post_id };
     const f = fresh[r.post_id];
     if (f && f.served) {
+      // Keep yesterday's views so the email can show what is still climbing.
+      const prevAt = m.views_prev_at ? new Date(m.views_prev_at).getTime() : 0;
+      if (f.views !== undefined && m.views !== '' && m.views !== undefined && m.updated_at && now.getTime() - prevAt > 20 * 3600000) {
+        m.views_prev = m.views; m.views_prev_at = m.updated_at;
+      }
       fields.forEach(function (k) { if (f[k] !== undefined) m[k] = f[k]; });
       m.served = f.served; m.fetch_note = f.note || ''; m.updated_at = now;
     }
@@ -1151,6 +1213,15 @@ function buildDashboard_() {
   const subViews = median_(subs.map(function (x) { return num_(x.m.views); }).filter(function (x) { return x !== null; }));
   push(['Posts: ' + subs.length, 'Median views: ' + (subViews === null ? 'none yet' : subViews)]);
 
+  if (props_().getProperty('WA2_IG') === 'on') {
+    title('INSTAGRAM, LAST 30 DAYS (kept apart from the Facebook rankings)');
+    head(['Lane', 'Post', 'Posted', 'Format', 'Views', 'Reach', 'Likes', 'Shares', 'Comments', 'Link']);
+    posts.filter(function (r) { return r.platform === 'IG' && now - new Date(r.posted_at) < 30 * 86400000; })
+      .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; })
+      .sort(function (a, b) { return (num_(b.m.views) || 0) - (num_(a.m.views) || 0); }).slice(0, 10)
+      .forEach(function (x) { push([x.r.lane, labelFor_(x.r), x.r.posted_at, x.r.format, v_(x.m.views), v_(x.m.reach), v_(x.m.reactions), v_(x.m.shares), v_(x.m.comments), x.r.link]); });
+  }
+
   // Portraits planning
   const psh = ss.getSheetByName(WA2.TAB.PORTRAITS);
   const plan = (psh && psh.getLastRow() > 1) ? psh.getRange(2, 1, psh.getLastRow() - 1, 12).getValues() : [];
@@ -1208,4 +1279,207 @@ function buildDashboard_() {
   sh.setFrozenRows(1);
   return { rows: out.length };
 }
+
+// ===========================================================================
+// Email.gs. The 5 AM email: the numbers, plus a short written read on the most
+// recent posts. The numbers part is plain code and always sends. The written
+// read comes from Claude when CLAUDE_API_KEY is set in Script Properties; with
+// no key, or if that call fails, a simpler rule-based read is used instead and
+// the email says so.
+// ===========================================================================
+const CLAUDE_MODEL = 'claude-opus-5-5';
+
+// Everything the email says, as plain data. No Google services in here.
+function buildDigest_(posts, metricsRows, snaps, figs, now) {
+  const H = 3600000, D = 24 * H;
+  const m = {};
+  metricsRows.forEach(function (x) { m[x.post_id] = x; });
+  const snap24 = {};
+  snaps.forEach(function (s) { if (s.window === '24h') snap24[s.post_id] = num_(s.views); });
+  const pub = posts.filter(function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION && r.audience !== AUD.SUB; });
+  const age = function (r) { return (now.getTime() - new Date(r.posted_at).getTime()) / H; };
+  const per1k = function (x) { const v = num_(x.views), s = num_(x.shares); return (v && s !== null) ? Math.round(s / v * 10000) / 10 : null; };
+
+  // What is normal for each lane: lifetime numbers from posts over 10 days old, and 24h numbers once 5 exist.
+  const lanes = {};
+  LANE_ORDER.forEach(function (lane) {
+    const mature = pub.filter(function (r) { return r.lane === lane && age(r) > 240 && age(r) < 120 * 24; });
+    const col = function (k) { return median_(mature.map(function (r) { return num_((m[r.post_id] || {})[k]); }).filter(function (v) { return v !== null; })); };
+    const d1 = pub.filter(function (r) { return r.lane === lane && snap24[r.post_id] !== undefined && snap24[r.post_id] !== null; }).map(function (r) { return snap24[r.post_id]; });
+    lanes[lane] = { typical_views_lifetime: col('views'), typical_hook_rate: col('hook_rate'), typical_shares: col('shares'),
+      typical_views_at_24h: d1.length >= 5 ? median_(d1) : null, posts_measured: mature.length };
+  });
+
+  const card = function (r) {
+    const x = m[r.post_id] || {};
+    const a = age(r), lane = lanes[r.lane] || {};
+    const o = { post: labelFor_(r), lane: r.lane, format: r.format, posted_at: r.posted_at, age_hours: Math.round(a),
+      views: num_(x.views), hook_rate: num_(x.hook_rate), reactions: num_(x.reactions), comments: num_(x.comments),
+      shares: num_(x.shares), shares_per_1000_views: per1k(x), follows: num_(x.follows), avg_watch_sec: num_(x.avg_watch_sec),
+      views_at_24h: snap24[r.post_id] === undefined ? null : snap24[r.post_id], link: r.link, caption_start: r.caption_start };
+    // A plain verdict from the numbers alone.
+    if (o.views === null) o.verdict = 'no numbers yet';
+    else if (o.views_at_24h !== null && lane.typical_views_at_24h) o.verdict = paceWord_(o.views_at_24h / lane.typical_views_at_24h) + ' at 24 hours for ' + r.lane;
+    else if (a < 24) o.verdict = 'too early to judge';
+    else if (lane.typical_views_lifetime) {
+      const ratio = o.views / lane.typical_views_lifetime;
+      // A young post is still collecting views, so being under the lifetime figure is not a verdict yet.
+      if (a < 168 && ratio < 1) o.verdict = 'at ' + Math.round(ratio * 100) + '% of a typical ' + r.lane + ' post so far, with time still to run';
+      else o.verdict = (a < 168 ? 'already ' : '') + paceWord_(ratio) + ' against a typical ' + r.lane + ' post';
+    }
+    else o.verdict = 'no baseline yet';
+    return o;
+  };
+
+  const recent = pub.filter(function (r) { return age(r) < 72; }).sort(function (a, b) { return new Date(b.posted_at) - new Date(a.posted_at); }).map(card);
+  const week = pub.filter(function (r) { return age(r) < 7 * 24; }).map(card);
+  const sum = function (list, k) { return list.reduce(function (t, x) { return t + (x[k] || 0); }, 0); };
+  const top = function (list, k, n) { return list.filter(function (x) { return x[k] !== null; }).sort(function (a, b) { return b[k] - a[k]; }).slice(0, n); };
+
+  // Older posts still gaining views since the previous pull.
+  const movers = pub.filter(function (r) { return age(r) >= 72; }).map(function (r) {
+    const x = m[r.post_id] || {};
+    const v = num_(x.views), p = num_(x.views_prev);
+    if (v === null || p === null || !x.views_prev_at || !x.updated_at) return null;
+    const span = (new Date(x.updated_at).getTime() - new Date(x.views_prev_at).getTime()) / H;
+    if (span < 6 || v - p <= 0) return null;
+    return { post: labelFor_(r), lane: r.lane, age_days: Math.round(age(r) / 24), views: v, gained: v - p, over_hours: Math.round(span),
+      gained_per_day: Math.round((v - p) / span * 24), link: r.link };
+  }).filter(Boolean).sort(function (a, b) { return b.gained_per_day - a.gained_per_day; }).slice(0, 5);
+
+  const subs = posts.filter(function (r) { return r.platform === 'FB' && r.audience === AUD.SUB && age(r) < 7 * 24; });
+  const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const upcoming = figs.filter(function (f) { return f.next && f.next >= t0; }).sort(function (a, b) { return a.next - b.next; }).slice(0, 6)
+    .map(function (f) { return { figure: f.figure, date: f.next, days_out: Math.round((f.next - t0) / D), status: f.status, hard_dates: f.hard }; });
+
+  return {
+    date: now, recent_posts: recent, lane_baselines: lanes,
+    last_7_days: { posts: week.length, total_views: sum(week, 'views'), total_reactions: sum(week, 'reactions'), total_shares: sum(week, 'shares'),
+      total_follows: sum(week, 'follows'), top_by_views: top(week, 'views', 3), best_hook_rate: top(week, 'hook_rate', 1)[0] || null,
+      most_shared_per_1000_views: top(week.filter(function (x) { return (x.views || 0) >= 1000; }), 'shares_per_1000_views', 1)[0] || null },
+    older_posts_still_climbing: movers,
+    subscriber_posts_last_7_days: { posts: subs.length, total_views: subs.reduce(function (t, r) { return t + (num_((m[r.post_id] || {}).views) || 0); }, 0) },
+    upcoming_hard_dates: upcoming,
+    packaged_and_waiting: figs.filter(function (f) { return f.status === 'Packaged'; }).length
+  };
+}
+function paceWord_(ratio) {
+  if (ratio >= 2) return 'well ahead (' + (Math.round(ratio * 10) / 10) + 'x)';
+  if (ratio >= 1.2) return 'ahead (' + (Math.round(ratio * 10) / 10) + 'x)';
+  if (ratio >= 0.8) return 'about normal';
+  if (ratio >= 0.5) return 'behind (' + (Math.round(ratio * 10) / 10) + 'x)';
+  return 'well behind (' + (Math.round(ratio * 10) / 10) + 'x)';
+}
+
+// The fallback read, when Claude is not available.
+function ruleComment_(d) {
+  const out = [];
+  const judged = d.recent_posts.filter(function (p) { return p.views !== null; });
+  if (!judged.length) return 'No recent public posts have numbers yet.';
+  const best = judged.slice().sort(function (a, b) { return b.views - a.views; })[0];
+  out.push('Strongest recent post: ' + best.post + ' (' + best.lane + ') with ' + fmtN_(best.views) + ' views in ' + best.age_hours + ' hours' +
+    (best.hook_rate ? ' and a ' + fmtP_(best.hook_rate) + ' hook rate' : '') + '. It is ' + best.verdict + '.');
+  const weak = judged.filter(function (p) { return /behind/.test(p.verdict) || (p.age_hours >= 48 && /^at (\d|[1-3]\d)% /.test(p.verdict)); })[0];
+  if (weak && weak !== best) out.push(weak.post + ' is ' + weak.verdict + ' with ' + fmtN_(weak.views) + ' views.');
+  const w = d.last_7_days;
+  if (w.most_shared_per_1000_views) out.push('Most shared this week: ' + w.most_shared_per_1000_views.post + ' at ' + w.most_shared_per_1000_views.shares_per_1000_views + ' shares per 1,000 views.');
+  if (d.older_posts_still_climbing.length) { const c = d.older_posts_still_climbing[0]; out.push('Still climbing: ' + c.post + ', about ' + fmtN_(c.gained_per_day) + ' more views a day at ' + c.age_days + ' days old.'); }
+  if (d.upcoming_hard_dates.length) { const u = d.upcoming_hard_dates[0]; out.push('Next hard date: ' + u.figure + ' in ' + u.days_out + ' days (' + u.status + ').'); }
+  return out.join(' ');
+}
+
+const CLAUDE_SYSTEM = [
+  'You write the short morning note at the top of a daily numbers email for the owner of Wild Allegheny, a Facebook page about the history, lore, and wildlife of northwest Pennsylvania. He reads it on his phone at 5 AM and uses it to decide what to make next.',
+  'You are given one JSON object with his real numbers. Definitions: views is the Business Suite Views number. hook_rate is 3 second views divided by views, as a fraction. shares_per_1000_views is how often people pass a post along, the best sign of reach to come. views_at_24h is a snapshot taken 24 hours after posting, and is null when none exists. lane_baselines says what is typical for each lane; typical_views_lifetime comes from posts that have had weeks to run, so a post under a few days old will usually sit below it. verdict is a plain reading already worked out from those baselines. Lanes: Portrait is a reel about a named historical figure. Place and lore is a history or legend story about a place. Morning photo is the early archival photo post. Trail cam and wildlife is his own camera footage. Personal and page is personal or page news.',
+  'Write the note as 4 to 7 short plain sentences in one or two paragraphs. Cover: which recent post is doing best and what in the numbers explains it (hook rate, shares, lane, subject, the opening line of the caption); anything recent that is weak and the most likely reason; any older post still climbing; and one concrete suggestion for what to make or post next, tied to an upcoming hard date when one is close.',
+  'Rules: use only numbers that appear in the data, and round them the way a person would say them. If a post is under 24 hours old, say it is early instead of judging it. If the data is thin, say so in one sentence instead of stretching. Do not restate every number; the table below your note has them. Plain words, no headings, no bullet points, no markdown, no em-dashes, no hype, and do not address him by name.'
+].join('\n\n');
+
+function claudeComment_(digest) {
+  const key = props_().getProperty('CLAUDE_API_KEY');
+  if (!key) return { text: '', why: 'no CLAUDE_API_KEY in Script Properties' };
+  const res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post', muteHttpExceptions: true, contentType: 'application/json',
+    headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01' },
+    payload: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 16000, fallbacks: 'default',
+      system: CLAUDE_SYSTEM, messages: [{ role: 'user', content: JSON.stringify(digest) }] })
+  });
+  if (res.getResponseCode() !== 200) return { text: '', why: 'Claude API answered ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200) };
+  const body = JSON.parse(res.getContentText());
+  if (body.stop_reason === 'refusal') return { text: '', why: 'Claude declined the request' };
+  const text = (body.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('\n').trim();
+  return text ? { text: text, why: '' } : { text: '', why: 'Claude returned no text (' + body.stop_reason + ')' };
+}
+
+function fmtN_(n) { return n === null || n === undefined || n === '' ? '' : String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+function fmtP_(f) { return f === null || f === undefined || f === '' ? '' : (Math.round(f * 1000) / 10) + '%'; }
+function escH_(s) { return String(s === null || s === undefined ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+function emailHtml_(d, comment, commentSource, fmtDate) {
+  const h = [];
+  const sec = function (t) { h.push('<h3 style="margin:22px 0 6px;font:bold 15px Arial,sans-serif;color:#1a3c34;border-bottom:1px solid #d0d7d4;padding-bottom:4px">' + escH_(t) + '</h3>'); };
+  const stat = function (label, val) { return val === '' ? '' : '<span style="display:inline-block;margin:0 14px 2px 0;white-space:nowrap"><b>' + escH_(val) + '</b> <span style="color:#666">' + label + '</span></span>'; };
+  const postCard = function (p, showVerdict) {
+    h.push('<div style="margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid #eee">' +
+      '<div style="font:bold 14px Arial,sans-serif"><a href="' + escH_(p.link) + '" style="color:#1a3c34;text-decoration:none">' + escH_(p.post) + '</a></div>' +
+      '<div style="font:12px Arial,sans-serif;color:#666;margin:2px 0 4px">' + escH_(p.lane) + ' · ' + escH_(p.format) + ' · ' + escH_(fmtDate(p.posted_at)) + ' · ' + (p.age_hours < 48 ? p.age_hours + ' hours old' : Math.round(p.age_hours / 24) + ' days old') + '</div>' +
+      '<div style="font:14px Arial,sans-serif">' + stat('views', fmtN_(p.views)) + stat('hook', fmtP_(p.hook_rate)) + stat('reactions', fmtN_(p.reactions)) +
+      stat('shares', fmtN_(p.shares)) + stat('comments', fmtN_(p.comments)) + stat('follows', fmtN_(p.follows)) + '</div>' +
+      (showVerdict ? '<div style="font:13px Arial,sans-serif;color:#444;margin-top:3px">' + escH_(p.verdict.charAt(0).toUpperCase() + p.verdict.slice(1)) + '.</div>' : '') + '</div>');
+  };
+  h.push('<div style="max-width:620px;font:15px/1.5 Arial,sans-serif;color:#222">');
+  h.push('<div style="background:#f3f6f4;border-left:4px solid #1a3c34;padding:12px 14px;margin:0 0 6px">' +
+    comment.split(/\n+/).map(function (p) { return '<p style="margin:0 0 8px">' + escH_(p) + '</p>'; }).join('') +
+    '<div style="font:11px Arial,sans-serif;color:#888">' + escH_(commentSource) + '</div></div>');
+
+  sec('Posts from the last 3 days');
+  if (d.recent_posts.length) d.recent_posts.forEach(function (p) { postCard(p, true); }); else h.push('<p>No public posts in the last 3 days.</p>');
+
+  const w = d.last_7_days;
+  sec('Last 7 days');
+  h.push('<div style="font:14px Arial,sans-serif;margin-bottom:8px">' + stat('public posts', String(w.posts)) + stat('views', fmtN_(w.total_views)) +
+    stat('reactions', fmtN_(w.total_reactions)) + stat('shares', fmtN_(w.total_shares)) + stat('follows', fmtN_(w.total_follows)) + '</div>');
+  w.top_by_views.forEach(function (p, i) { h.push('<div style="font:14px Arial,sans-serif;margin:2px 0">' + (i + 1) + '. <a href="' + escH_(p.link) + '" style="color:#1a3c34">' + escH_(p.post) + '</a> · ' + fmtN_(p.views) + ' views' + (p.hook_rate ? ' · ' + fmtP_(p.hook_rate) + ' hook' : '') + '</div>'); });
+  if (w.most_shared_per_1000_views) h.push('<div style="font:13px Arial,sans-serif;color:#444;margin-top:6px">Most passed along: ' + escH_(w.most_shared_per_1000_views.post) + ', ' + w.most_shared_per_1000_views.shares_per_1000_views + ' shares per 1,000 views.</div>');
+  if (d.subscriber_posts_last_7_days.posts) h.push('<div style="font:13px Arial,sans-serif;color:#444;margin-top:4px">Subscriber posts: ' + d.subscriber_posts_last_7_days.posts + ', ' + fmtN_(d.subscriber_posts_last_7_days.total_views) + ' views. Not counted above.</div>');
+
+  if (d.older_posts_still_climbing.length) {
+    sec('Older posts still climbing');
+    d.older_posts_still_climbing.forEach(function (c) { h.push('<div style="font:14px Arial,sans-serif;margin:2px 0"><a href="' + escH_(c.link) + '" style="color:#1a3c34">' + escH_(c.post) + '</a> · about ' + fmtN_(c.gained_per_day) + ' more views a day · ' + fmtN_(c.views) + ' total · ' + c.age_days + ' days old</div>'); });
+  }
+
+  sec('Coming up');
+  d.upcoming_hard_dates.forEach(function (u) { h.push('<div style="font:14px Arial,sans-serif;margin:2px 0"><b>' + escH_(fmtDate(u.date).slice(0, 6)) + '</b> (' + u.days_out + ' days) · ' + escH_(u.figure) + ' · ' + escH_(u.status) + '</div>'); });
+  h.push('<div style="font:13px Arial,sans-serif;color:#444;margin-top:6px">' + d.packaged_and_waiting + ' portraits packaged and waiting.</div>');
+
+  h.push('<p style="font:11px Arial,sans-serif;color:#888;margin-top:22px">Views are the Business Suite Views number. Hook rate is 3 second views divided by views. Subscriber posts are left out of the comparisons. Full detail is on the Dashboard and Metrics tabs of the Wild Allegheny Log.</p></div>');
+  return h.join('');
+}
+
+function readFigsForEmail_() {
+  const sh = ss_().getSheetByName(WA2.TAB.PORTRAITS);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, 12).getValues().filter(function (p) { return p[0]; }).map(function (p) {
+    return { figure: p[0], status: p[11] !== '' ? 'Posted' : String(p[2]), hard: p[4], next: isDate_(p[5]) ? p[5] : null };
+  });
+}
+
+function sendDailyEmail() {
+  return guarded_('sendDailyEmail', function () {
+    const now = new Date();
+    const d = buildDigest_(readTable_(WA2.TAB.POSTS, 1).rows, readTable_(WA2.TAB.METRICS, 2).rows, readTable_(WA2.TAB.SNAPS, 1).rows, readFigsForEmail_(), now);
+    let c = { text: '', why: '' };
+    try { c = claudeComment_(d); } catch (e) { c = { text: '', why: String(e).slice(0, 200) }; }
+    const comment = c.text || ruleComment_(d);
+    const source = c.text ? 'Written by Claude from the numbers below.' : 'Automatic summary (' + c.why + ').';
+    const fmtDate = function (x) { return Utilities.formatDate(new Date(x), WA2.TZ, 'MMM d, h:mm a'); };
+    const best = d.recent_posts.filter(function (p) { return p.views !== null; }).sort(function (a, b) { return b.views - a.views; })[0];
+    const subject = 'Wild Allegheny, ' + Utilities.formatDate(now, WA2.TZ, 'EEE MMM d') + (best ? ': ' + best.post.slice(0, 40) + ' at ' + fmtN_(best.views) + ' views' : '');
+    const to = props_().getProperty('WA2_EMAIL_TO') || Session.getEffectiveUser().getEmail();
+    MailApp.sendEmail({ to: to, subject: subject, htmlBody: emailHtml_(d, comment, source, fmtDate), body: comment });
+    return { sent: true, written_by: c.text ? 'Claude' : 'rules', note: c.why, recent_posts: d.recent_posts.length };
+  });
+}
+// Sends the email right now, so you can see it without waiting for 5 AM.
+function step4_sendEmailNow() { return sendDailyEmail(); }
 

@@ -13,7 +13,7 @@ snapshots, a Portraits tab that reads from the log, and one Dashboard tab.
 Run the tests with `node test/logic.test.js` and `node test/dryrun.js`.
 After changing anything in `apps-script/`, rebuild `dist/Code.gs`:
 
-    for n in RunMe Config Logic Graph Posts Metrics Portraits Dashboard; do cat apps-script/$n.gs; echo; done > dist/Code.gs
+    for n in RunMe Config Logic Graph Posts Metrics Portraits Dashboard Email; do cat apps-script/$n.gs; echo; done > dist/Code.gs
 
 ## Install (test copy first)
 

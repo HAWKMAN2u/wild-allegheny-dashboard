@@ -32,6 +32,11 @@ function writeMetrics_(posts, fresh) {
     const m = old[r.post_id] || { post_id: r.post_id };
     const f = fresh[r.post_id];
     if (f && f.served) {
+      // Keep yesterday's views so the email can show what is still climbing.
+      const prevAt = m.views_prev_at ? new Date(m.views_prev_at).getTime() : 0;
+      if (f.views !== undefined && m.views !== '' && m.views !== undefined && m.updated_at && now.getTime() - prevAt > 20 * 3600000) {
+        m.views_prev = m.views; m.views_prev_at = m.updated_at;
+      }
       fields.forEach(function (k) { if (f[k] !== undefined) m[k] = f[k]; });
       m.served = f.served; m.fetch_note = f.note || ''; m.updated_at = now;
     }

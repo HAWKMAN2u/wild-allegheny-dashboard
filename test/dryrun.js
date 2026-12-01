@@ -29,10 +29,11 @@ const sheets = {};
 const ss = { getSheetByName: n => sheets[n] || null, insertSheet: n => (sheets[n] = new Sheet(n)) };
 const P = { FB_PAGE_ACCESS_TOKEN: 'SECRET' };
 const NOW = Date.parse('2026-12-01T12:00:00Z');
-const fetchLog = []; let sleeps = 0;
+const fetchLog = []; let sleeps = 0; const claudeCalls = []; const mails = [];
 const fake = { posts: [], photoFails: true };
 
-function respond(url) {
+function respond(url, opts) {
+  if (url.indexOf('api.anthropic.com') > -1) { claudeCalls.push(JSON.parse(opts.payload)); return { getResponseCode: () => 200, getContentText: () => JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: 'The cable railway photo is the strongest recent post.\n\nMake the Wagner portrait next.' }] }) }; }
   fetchLog.push(url);
   const ok = b => ({ getResponseCode: () => 200, getContentText: () => JSON.stringify(b) });
   const bad = (code, msg) => ({ getResponseCode: () => code, getContentText: () => JSON.stringify({ error: { message: msg } }) });
@@ -42,6 +43,18 @@ function respond(url) {
     const since = Number(u.searchParams.get('since') || 0) * 1000;
     return ok({ data: fake.posts.filter(p => Date.parse(p.created_time.replace(/(\d\d)(\d\d)$/, '$1:$2')) >= since) });
   }
+  if (u.searchParams.get('fields') === 'instagram_business_account') return ok({ instagram_business_account: { id: 'IGUSER' } });
+  if (id === 'IGUSER' && edge === 'media') return ok({ data: [
+    { id: 'ig1', caption: fake.posts[1].message, media_type: 'VIDEO', media_product_type: 'REELS', permalink: 'https://instagram.com/reel/a', timestamp: fake.posts[1].created_time, like_count: 40, comments_count: 2 },
+    { id: 'ig2', caption: 'An Instagram only photo', media_type: 'IMAGE', media_product_type: 'FEED', permalink: 'https://instagram.com/p/b', timestamp: fake.posts[0].created_time, comments_count: 1 }] });
+  if (/^ig\d/.test(id) && edge === 'insights') {
+    const names = u.searchParams.get('metric').split(',');
+    if (id === 'ig2' && names.includes('shares') && names.length > 1) return bad(400, '(#100) bad metric');
+    const val = { views: 900, reach: 700, shares: id === 'ig1' ? 12 : undefined, ig_reels_avg_watch_time: 8123 };
+    const data = names.filter(n => val[n] !== undefined).map(n => ({ name: n, values: [{ value: val[n] }] }));
+    return data.length ? ok({ data }) : bad(400, '(#100) bad metric');
+  }
+  if (/^ig\d/.test(id) && !edge) return ok(id === 'ig1' ? { like_count: 41, comments_count: 2 } : { comments_count: 1 });
   const post = fake.posts.find(p => p.id === id), vid = fake.posts.find(p => p._vid === id);
   if (edge === 'insights') {
     const names = u.searchParams.get('metric').split(',');
@@ -64,15 +77,16 @@ const ctx = {
   SpreadsheetApp: { openById: () => ss, WrapStrategy: { CLIP: 'CLIP' } },
   PropertiesService: { getScriptProperties: () => ({ getProperty: k => (k in P ? P[k] : null), setProperty: (k, v) => { P[k] = String(v); }, deleteProperty: k => { delete P[k]; } }) },
   LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-  Utilities: { sleep: ms => { sleeps += ms; }, formatDate: (d, tz, f) => { const e = new RealDate(d.getTime() - 5 * 3600000); if (f === 'H') return String(e.getUTCHours()); if (f === 'yyyy-MM-dd') return e.toISOString().slice(0, 10); throw new Error('fmt'); } },
+  Utilities: { sleep: ms => { sleeps += ms; }, formatDate: (d, tz, f) => { const e = new RealDate(d.getTime() - 5 * 3600000); if (f === 'H') return String(e.getUTCHours()); if (f === 'yyyy-MM-dd') return e.toISOString().slice(0, 10); return e.toISOString().slice(5, 16).replace('T', ' '); } },
   ScriptApp: { getProjectTriggers: () => [], newTrigger: () => { throw new Error('no triggers in dry run'); } },
   Logger: { log() {} },
-  UrlFetchApp: { fetch: u => respond(u), fetchAll: reqs => reqs.map(q => respond(q.url)) }
+  MailApp: { sendEmail: m => mails.push(m) }, Session: { getEffectiveUser: () => ({ getEmail: () => 'owner@example.com' }) },
+  UrlFetchApp: { fetch: (u, o) => respond(u, o), fetchAll: reqs => reqs.map(q => respond(q.url)) }
 };
 vm.createContext(ctx);
 const RealDate = Date;
 ctx.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } };
-['Config', 'Logic', 'Graph', 'Posts', 'Metrics', 'Portraits', 'Dashboard', 'RunMe'].forEach(f =>
+['Config', 'Logic', 'Graph', 'Posts', 'Metrics', 'Portraits', 'Dashboard', 'Email', 'RunMe'].forEach(f =>
   vm.runInContext(fs.readFileSync(path.join(dir, f + '.gs'), 'utf8').replace(/^const (\w+) =/gm, 'var $1 ='), ctx, { filename: f + '.gs' }));
 
 // ---- seed the fake workbook and the fake page ----
@@ -114,6 +128,11 @@ const calls1 = fetchLog.length;
 out.step2 = ctx.step2_refreshNow();
 out.reread = ctx.step2b_rereadAllPosts();
 out.hourly = ctx.hourlyTick();
+out.ig_test = ctx.stepIG1_testInstagram();
+out.ig_on = ctx.stepIG2_turnOnInstagram();
+out.email_rules = ctx.sendDailyEmail();
+P.CLAUDE_API_KEY = 'KEY';
+out.email_claude = ctx.sendDailyEmail();
 console.log(JSON.stringify(out, null, 1));
 console.log('simulated pause seconds', sleeps / 1000); console.log('graph calls: build', calls1, 'total', fetchLog.length, '| token leaked into sheets:', JSON.stringify(Object.values(sheets).map(s => s.d)).includes('SECRET'));
 const posts = sheets['Posts'].d, H = posts[0];
@@ -126,3 +145,12 @@ console.log('metrics sample:'); sheets['Metrics'].d.slice(2, 5).forEach(r => con
 if (process.argv[3]) { console.log('dashboard:'); sheets['Dashboard'].d.forEach(r => console.log('  ', r.map(x => x instanceof RealDate ? x.toISOString().slice(0, 10) : String(x).slice(0, 30)).join(' | '))); }
 const seen = {}; posts.slice(1).forEach(r => { (seen[r[0]] = seen[r[0]] || []).push(r); });
 Object.keys(seen).filter(k => seen[k].length > 1).forEach(k => seen[k].forEach(r => console.log('DUPE', r[0], '|', r[8], '|', r[11], '|', r[16])));
+
+console.log('emails', mails.length, '| to', mails[0] && mails[0].to, '| subject:', mails[0] && mails[0].subject);
+console.log('rule comment:', mails[0] && mails[0].body);
+console.log('claude comment:', mails[1] && mails[1].body.replace(/\n/g, ' / '), '| claude request model', claudeCalls[0] && claudeCalls[0].model, 'digest bytes', claudeCalls[0] && claudeCalls[0].messages[0].content.length);
+if (mails[1]) fs.writeFileSync(process.env.EMAIL_OUT || '/dev/null', mails[1].htmlBody);
+
+const P2 = sheets['Posts'].d; const ig = P2.filter(r => r[1] === 'IG'); console.log('IG rows', ig.length, ig.map(r => [r[4], r[3], r[7] || r[9].slice(0, 30), r[17]].join(' / ')));
+const M2 = sheets['Metrics'].d.filter(r => String(r[0]).startsWith('IG:')); M2.forEach(r => console.log('IG metric', r.slice(0, 1).concat(r.slice(7, 17), r.slice(20, 21)).join(' | ')));
+console.log('IG props', P.WA2_IG_REEL_METRICS, '|', P.WA2_IG_POST_METRICS, '| dashboard has IG:', sheets['Dashboard'].d.some(r => /INSTAGRAM/.test(r[0])));

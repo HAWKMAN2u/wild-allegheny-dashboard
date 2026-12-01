@@ -25,7 +25,7 @@ const POSTS_H = ['post_id', 'platform', 'posted_at', 'format', 'lane', 'title', 
 // Metrics: row 1 is the column name, row 2 is the exact source of that number.
 const METRICS_H = ['post_id', 'posted_at', 'lane', 'format', 'label', 'updated_at', 'age_hours',
   'views', 'views_3s', 'hook_rate', 'unique_viewers_3s', 'reach', 'reactions', 'comments', 'shares',
-  'follows', 'avg_watch_sec', 'watch_time_sec', 'duration_sec', 'score', 'served', 'fetch_note'];
+  'follows', 'avg_watch_sec', 'watch_time_sec', 'duration_sec', 'score', 'served', 'fetch_note', 'views_prev', 'views_prev_at'];
 const METRICS_SRC = ['', 'Posts tab', 'Posts tab', 'Posts tab', 'Posts tab', 'time of last pull', 'calculated',
   'FB: insights post_media_view, lifetime (the Business Suite Views number). IG: media insights views',
   'FB: insights post_video_views, lifetime (the narrower count the old log used)',
@@ -40,7 +40,8 @@ const METRICS_SRC = ['', 'Posts tab', 'Posts tab', 'Posts tab', 'Posts tab', 'ti
   'FB: insights post_video_view_time, ms to seconds',
   'FB: video object field length',
   'calculated: percentile vs other ranked posts. 40% views, 30% reactions, 30% shares',
-  'the exact metric that answered for each number on this row', 'problems on the last pull'];
+  'the exact metric that answered for each number on this row', 'problems on the last pull',
+  'the views number from an earlier pull, about a day back; used for "still climbing"', 'when that earlier pull was made'];
 
 const SNAP_H = ['post_id', 'label', 'window', 'captured_at', 'age_hours', 'views', 'views_3s', 'hook_rate',
   'unique_viewers_3s', 'reach', 'reactions', 'comments', 'shares', 'follows', 'avg_watch_sec', 'served'];

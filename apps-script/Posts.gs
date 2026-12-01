@@ -125,7 +125,7 @@ function syncPosts_(full) {
   const all = rows.map(info);
   const inScope = all.filter(function (x) { return full || x.age < 96 || !x.r.lane; });
   const pairs = pairCompanions_(all.filter(function (x) { return full || x.age < 100; }).map(function (x) {
-    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced, sub: x.c.sub };
+    return { id: x.r.post_id, platform: x.r.platform, time: x.time, media_type: x.r.media_type, reactions: x.reactions, age_hours: x.age, forced: !!x.c.forced, sub: x.r.platform === 'IG' ? false : x.c.sub };
   }));
   const decide = function (x) {
     const r = x.r, text = x.c.text || r.caption_start;

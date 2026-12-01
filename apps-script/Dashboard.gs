@@ -60,6 +60,15 @@ function buildDashboard_() {
   const subViews = median_(subs.map(function (x) { return num_(x.m.views); }).filter(function (x) { return x !== null; }));
   push(['Posts: ' + subs.length, 'Median views: ' + (subViews === null ? 'none yet' : subViews)]);
 
+  if (props_().getProperty('WA2_IG') === 'on') {
+    title('INSTAGRAM, LAST 30 DAYS (kept apart from the Facebook rankings)');
+    head(['Lane', 'Post', 'Posted', 'Format', 'Views', 'Reach', 'Likes', 'Shares', 'Comments', 'Link']);
+    posts.filter(function (r) { return r.platform === 'IG' && now - new Date(r.posted_at) < 30 * 86400000; })
+      .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; })
+      .sort(function (a, b) { return (num_(b.m.views) || 0) - (num_(a.m.views) || 0); }).slice(0, 10)
+      .forEach(function (x) { push([x.r.lane, labelFor_(x.r), x.r.posted_at, x.r.format, v_(x.m.views), v_(x.m.reach), v_(x.m.reactions), v_(x.m.shares), v_(x.m.comments), x.r.link]); });
+  }
+
   // Portraits planning
   const psh = ss.getSheetByName(WA2.TAB.PORTRAITS);
   const plan = (psh && psh.getLastRow() > 1) ? psh.getRange(2, 1, psh.getLastRow() - 1, 12).getValues() : [];
