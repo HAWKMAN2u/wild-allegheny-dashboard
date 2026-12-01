@@ -19,12 +19,13 @@ function gGet_(url) {
   const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   return { code: r.getResponseCode(), text: r.getContentText() };
 }
-// Google limits how fast one script may call one host, so requests go out ten at a time
-// with a one second pause, and a refused batch waits and tries again.
+// Google limits how fast one script may call one host, so requests go out twenty at a time,
+// no faster than one batch every second and a half, and a refused batch waits and tries again.
 function gAll_(urls) {
   const out = [];
-  for (let i = 0; i < urls.length; i += 10) {
-    const batch = urls.slice(i, i + 10).map(function (u) { return { url: u, muteHttpExceptions: true }; });
+  for (let i = 0; i < urls.length; i += 20) {
+    const t0 = Date.now();
+    const batch = urls.slice(i, i + 20).map(function (u) { return { url: u, muteHttpExceptions: true }; });
     let res = null;
     for (let attempt = 0; attempt < 4 && !res; attempt++) {
       try { res = UrlFetchApp.fetchAll(batch); }
@@ -34,7 +35,8 @@ function gAll_(urls) {
       }
     }
     res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
-    if (i + 10 < urls.length) Utilities.sleep(1000);
+    const spent = Date.now() - t0;
+    if (i + 20 < urls.length && spent < 1500) Utilities.sleep(1500 - spent);
   }
   return out;
 }
@@ -61,7 +63,7 @@ function fetchFbPosts_(sinceDays) {
       const m = link.match(/\/(?:reel|videos?)\/(\d+)/);
       out.push({
         id: String(p.id), time: gDate_(p.created_time), link: link, message: p.message || '',
-        media_type: mt, title: String(att.title || '').trim(),
+        media_type: mt, title: mt === 'video' ? String(att.title || '').trim() : '',
         video_id: mt === 'video' ? (m ? m[1] : String((att.target && att.target.id) || '')) : '',
         reactions: (p.reactions && p.reactions.summary && p.reactions.summary.total_count) || 0,
         comments: (p.comments && p.comments.summary && p.comments.summary.total_count) || 0,
@@ -108,7 +110,7 @@ function fetchFbMetrics_(items) {
       const names = (it.media_type === 'video' ? G_VIDEO_METRICS : G_PHOTO_METRICS).concat(reach ? [reach] : []);
       reqs.push({ i: i, kind: 'ins', names: names, base: G_BASE + it.story_id + '/insights?period=lifetime' + tok + '&metric=' });
     }
-    if (it.video_id) {
+    if (it.video_id && !(it.skip_follows && it.story_id)) {
       const names = it.story_id ? ['post_video_followers'] : G_REEL_FALLBACK;
       reqs.push({ i: i, kind: 'reel', names: names, base: G_BASE + it.video_id + '/video_insights?' + tok.slice(1) + '&metric=' });
     }

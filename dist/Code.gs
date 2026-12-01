@@ -324,9 +324,9 @@ function laneFor_(p) {
   const mt = String(p.media_type || '').toLowerCase();
   const isVideo = mt === 'video';
   const ot = String(p.old_type || '');
-  if (ot === 'trail_clip' && !p.figure && !hasYear_(p.text)) return LANE.WILD;
+  if (ot === 'trail_clip' && (!p.figure || p.figure === '-') && !hasYear_(p.text)) return LANE.WILD;
   if (ot === 'ai_portrait_animation' || ot === 'historical_figure') return LANE.PORTRAIT;
-  if (p.figure && isVideo) return LANE.PORTRAIT;
+  if (p.figure && p.figure !== '-' && isVideo) return LANE.PORTRAIT;
   if (isVideo && hasWild_(p.text) && !hasYear_(p.text)) return LANE.WILD;
   if (mt === 'link' || isPersonal_(p.text)) return LANE.PERSONAL;
   if ((mt === 'photo' || mt === 'album') && p.hour >= 4 && p.hour <= 9) return LANE.MORNING;
@@ -438,12 +438,13 @@ function gGet_(url) {
   const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   return { code: r.getResponseCode(), text: r.getContentText() };
 }
-// Google limits how fast one script may call one host, so requests go out ten at a time
-// with a one second pause, and a refused batch waits and tries again.
+// Google limits how fast one script may call one host, so requests go out twenty at a time,
+// no faster than one batch every second and a half, and a refused batch waits and tries again.
 function gAll_(urls) {
   const out = [];
-  for (let i = 0; i < urls.length; i += 10) {
-    const batch = urls.slice(i, i + 10).map(function (u) { return { url: u, muteHttpExceptions: true }; });
+  for (let i = 0; i < urls.length; i += 20) {
+    const t0 = Date.now();
+    const batch = urls.slice(i, i + 20).map(function (u) { return { url: u, muteHttpExceptions: true }; });
     let res = null;
     for (let attempt = 0; attempt < 4 && !res; attempt++) {
       try { res = UrlFetchApp.fetchAll(batch); }
@@ -453,7 +454,8 @@ function gAll_(urls) {
       }
     }
     res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
-    if (i + 10 < urls.length) Utilities.sleep(1000);
+    const spent = Date.now() - t0;
+    if (i + 20 < urls.length && spent < 1500) Utilities.sleep(1500 - spent);
   }
   return out;
 }
@@ -480,7 +482,7 @@ function fetchFbPosts_(sinceDays) {
       const m = link.match(/\/(?:reel|videos?)\/(\d+)/);
       out.push({
         id: String(p.id), time: gDate_(p.created_time), link: link, message: p.message || '',
-        media_type: mt, title: String(att.title || '').trim(),
+        media_type: mt, title: mt === 'video' ? String(att.title || '').trim() : '',
         video_id: mt === 'video' ? (m ? m[1] : String((att.target && att.target.id) || '')) : '',
         reactions: (p.reactions && p.reactions.summary && p.reactions.summary.total_count) || 0,
         comments: (p.comments && p.comments.summary && p.comments.summary.total_count) || 0,
@@ -527,7 +529,7 @@ function fetchFbMetrics_(items) {
       const names = (it.media_type === 'video' ? G_VIDEO_METRICS : G_PHOTO_METRICS).concat(reach ? [reach] : []);
       reqs.push({ i: i, kind: 'ins', names: names, base: G_BASE + it.story_id + '/insights?period=lifetime' + tok + '&metric=' });
     }
-    if (it.video_id) {
+    if (it.video_id && !(it.skip_follows && it.story_id)) {
       const names = it.story_id ? ['post_video_followers'] : G_REEL_FALLBACK;
       reqs.push({ i: i, kind: 'reel', names: names, base: G_BASE + it.video_id + '/video_insights?' + tok.slice(1) + '&metric=' });
     }
@@ -653,7 +655,7 @@ function fetchIgMetrics_(items) {
 // ===========================================================================
 // Posts.gs. The one standard log. One row per post per platform.
 // You can type over format, lane, title, subject, figure and notes. The script
-// only fills blanks, except that it may re-decide a lane it chose itself while
+// only fills blanks (type a dash in figure to say "no figure"), except that it may re-decide a lane it chose itself while
 // the post is under four days old (that is how companions get spotted).
 // ===========================================================================
 function figureNames_() {
@@ -757,6 +759,9 @@ function syncPosts_(full) {
     } catch (e) { log_('syncPosts', 'clip lengths skipped', String(e)); }
   }
 
+  // Facebook's placeholder titles are not titles.
+  rows.forEach(function (r) { if (/^Photos from |isn't available right now|^Timeline photos/i.test(String(r.title))) r.title = ''; });
+
   // 5. Lanes. Reactions for older rows come from the Metrics tab.
   const mReact = {};
   readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { mReact[m.post_id] = num_(m.reactions) || 0; });
@@ -807,13 +812,16 @@ function syncPosts_(full) {
 // Metrics.gs. Latest numbers per post (Metrics tab) and fixed-age snapshots
 // (Post Snapshots tab). Snapshots are only ever added, never changed.
 // ===========================================================================
-function labelFor_(r) { return String(r.figure || r.title || r.caption_start || '').slice(0, 70); }
+function labelFor_(r) { return String((r.figure && r.figure !== '-' ? r.figure : '') || r.title || r.caption_start || '').slice(0, 70); }
 function ageHours_(r, now) { return Math.round(((now || Date.now()) - new Date(r.posted_at).getTime()) / 360000) / 10; }
 
-function fetchMetricsFor_(posts) {
+// haveFollows: post ids that already hold a follows number. For posts over 45 days old that
+// number has stopped moving, so the extra call is skipped.
+function fetchMetricsFor_(posts, haveFollows) {
   const fb = posts.filter(function (r) { return r.platform === 'FB'; }).map(function (r) {
     const id = String(r.post_id).replace(/^FB:/, '');
-    return { post_id: r.post_id, story_id: /^\d+_\d+$/.test(id) ? id : '', video_id: String(r.video_id || ''), media_type: r.media_type };
+    return { post_id: r.post_id, story_id: /^\d+_\d+$/.test(id) ? id : '', video_id: String(r.video_id || ''), media_type: r.media_type,
+      skip_follows: !!(haveFollows && haveFollows[r.post_id] && Date.now() - new Date(r.posted_at).getTime() > 45 * 86400000) };
   });
   const out = fb.length ? fetchFbMetrics_(fb) : {};
   const ig = posts.filter(function (r) { return r.platform === 'IG'; });
@@ -862,12 +870,14 @@ function refreshAllMetrics_() {
   const older = posts.filter(function (r) { return recent.indexOf(r) < 0; });
   const rot = older.length ? (Number(props_().getProperty('WA2_ROT')) || 0) % older.length : 0;
   const order = recent.concat(older.slice(rot), older.slice(0, rot));
+  const haveFollows = {};
+  readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { if (m.follows !== '' && m.follows !== undefined) haveFollows[m.post_id] = true; });
   const fresh = {};
   let done = 0;
   for (let i = 0; i < order.length; i += 25) {
     if (Date.now() - RUN_STARTED > WA2.BUDGET_MS) break;
     const batch = order.slice(i, i + 25);
-    const got = fetchMetricsFor_(batch);
+    const got = fetchMetricsFor_(batch, haveFollows);
     Object.keys(got).forEach(function (k) { fresh[k] = got[k]; });
     done += batch.length;
   }
@@ -1010,7 +1020,7 @@ function buildDashboard_() {
   const now = new Date();
   const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const W = 10;
-  const out = [], heads = [], titles = [];
+  const out = [], heads = [], titles = [], pct = {};
   const push = function (row) { const r = row.slice(); while (r.length < W) r.push(''); out.push(r); };
   const title = function (t) { push([]); titles.push(out.length); push([t]); };
   const head = function (h) { heads.push(out.length); push(h); };
@@ -1022,6 +1032,7 @@ function buildDashboard_() {
   const ranked = posts.filter(function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION; })
     .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; });
   const line = function (x, first) {
+    pct[out.length + ':5'] = true;
     return [first, labelFor_(x.r), x.r.posted_at, x.r.format, v_(x.m.views), v_(x.m.hook_rate), v_(x.m.reactions), v_(x.m.shares), v_(x.m.score), x.r.link];
   };
   const byScore = function (a, b) { return (num_(b.m.score) || 0) - (num_(a.m.score) || 0) || (num_(b.m.views) || 0) - (num_(a.m.views) || 0); };
@@ -1031,6 +1042,7 @@ function buildDashboard_() {
   LANE_ORDER.forEach(function (lane) {
     const set = ranked.filter(function (x) { return x.r.lane === lane; });
     const col = function (k) { const m = median_(set.map(function (x) { return num_(x.m[k]); }).filter(function (x) { return x !== null; })); return m === null ? '' : m; };
+    pct[out.length + ':3'] = true;
     push([lane, set.length, col('views'), col('hook_rate'), col('reactions'), col('shares'), col('score'),
       set.filter(function (x) { return now - new Date(x.r.posted_at) < 30 * 86400000; }).length]);
   });
@@ -1096,7 +1108,7 @@ function buildDashboard_() {
     for (let c = 0; c < W; c++) {
       const x = out[r][c];
       if (isDate_(x)) sh.getRange(r + 1, c + 1).setNumberFormat(c === 4 && r === 0 ? 'yyyy-mm-dd hh:mm' : 'yyyy-mm-dd');
-      else if (typeof x === 'number' && x > 0 && x < 1) sh.getRange(r + 1, c + 1).setNumberFormat('0.0%');
+      else if (typeof x === 'number' && pct[r + ':' + c]) sh.getRange(r + 1, c + 1).setNumberFormat('0.0%');
       else if (typeof x === 'number') sh.getRange(r + 1, c + 1).setNumberFormat('#,##0.#');
     }
   }

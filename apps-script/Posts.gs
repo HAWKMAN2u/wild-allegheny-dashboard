@@ -1,7 +1,7 @@
 // ===========================================================================
 // Posts.gs. The one standard log. One row per post per platform.
 // You can type over format, lane, title, subject, figure and notes. The script
-// only fills blanks, except that it may re-decide a lane it chose itself while
+// only fills blanks (type a dash in figure to say "no figure"), except that it may re-decide a lane it chose itself while
 // the post is under four days old (that is how companions get spotted).
 // ===========================================================================
 function figureNames_() {
@@ -104,6 +104,9 @@ function syncPosts_(full) {
       some.forEach(function (r) { if (lens[r.video_id] !== undefined) r.duration_sec = lens[r.video_id]; });
     } catch (e) { log_('syncPosts', 'clip lengths skipped', String(e)); }
   }
+
+  // Facebook's placeholder titles are not titles.
+  rows.forEach(function (r) { if (/^Photos from |isn't available right now|^Timeline photos/i.test(String(r.title))) r.title = ''; });
 
   // 5. Lanes. Reactions for older rows come from the Metrics tab.
   const mReact = {};

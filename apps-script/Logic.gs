@@ -102,9 +102,9 @@ function laneFor_(p) {
   const mt = String(p.media_type || '').toLowerCase();
   const isVideo = mt === 'video';
   const ot = String(p.old_type || '');
-  if (ot === 'trail_clip' && !p.figure && !hasYear_(p.text)) return LANE.WILD;
+  if (ot === 'trail_clip' && (!p.figure || p.figure === '-') && !hasYear_(p.text)) return LANE.WILD;
   if (ot === 'ai_portrait_animation' || ot === 'historical_figure') return LANE.PORTRAIT;
-  if (p.figure && isVideo) return LANE.PORTRAIT;
+  if (p.figure && p.figure !== '-' && isVideo) return LANE.PORTRAIT;
   if (isVideo && hasWild_(p.text) && !hasYear_(p.text)) return LANE.WILD;
   if (mt === 'link' || isPersonal_(p.text)) return LANE.PERSONAL;
   if ((mt === 'photo' || mt === 'album') && p.hour >= 4 && p.hour <= 9) return LANE.MORNING;

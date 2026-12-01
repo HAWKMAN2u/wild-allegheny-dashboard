@@ -12,7 +12,7 @@ function buildDashboard_() {
   const now = new Date();
   const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const W = 10;
-  const out = [], heads = [], titles = [];
+  const out = [], heads = [], titles = [], pct = {};
   const push = function (row) { const r = row.slice(); while (r.length < W) r.push(''); out.push(r); };
   const title = function (t) { push([]); titles.push(out.length); push([t]); };
   const head = function (h) { heads.push(out.length); push(h); };
@@ -24,6 +24,7 @@ function buildDashboard_() {
   const ranked = posts.filter(function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION; })
     .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; });
   const line = function (x, first) {
+    pct[out.length + ':5'] = true;
     return [first, labelFor_(x.r), x.r.posted_at, x.r.format, v_(x.m.views), v_(x.m.hook_rate), v_(x.m.reactions), v_(x.m.shares), v_(x.m.score), x.r.link];
   };
   const byScore = function (a, b) { return (num_(b.m.score) || 0) - (num_(a.m.score) || 0) || (num_(b.m.views) || 0) - (num_(a.m.views) || 0); };
@@ -33,6 +34,7 @@ function buildDashboard_() {
   LANE_ORDER.forEach(function (lane) {
     const set = ranked.filter(function (x) { return x.r.lane === lane; });
     const col = function (k) { const m = median_(set.map(function (x) { return num_(x.m[k]); }).filter(function (x) { return x !== null; })); return m === null ? '' : m; };
+    pct[out.length + ':3'] = true;
     push([lane, set.length, col('views'), col('hook_rate'), col('reactions'), col('shares'), col('score'),
       set.filter(function (x) { return now - new Date(x.r.posted_at) < 30 * 86400000; }).length]);
   });
@@ -98,7 +100,7 @@ function buildDashboard_() {
     for (let c = 0; c < W; c++) {
       const x = out[r][c];
       if (isDate_(x)) sh.getRange(r + 1, c + 1).setNumberFormat(c === 4 && r === 0 ? 'yyyy-mm-dd hh:mm' : 'yyyy-mm-dd');
-      else if (typeof x === 'number' && x > 0 && x < 1) sh.getRange(r + 1, c + 1).setNumberFormat('0.0%');
+      else if (typeof x === 'number' && pct[r + ':' + c]) sh.getRange(r + 1, c + 1).setNumberFormat('0.0%');
       else if (typeof x === 'number') sh.getRange(r + 1, c + 1).setNumberFormat('#,##0.#');
     }
   }

@@ -2,13 +2,16 @@
 // Metrics.gs. Latest numbers per post (Metrics tab) and fixed-age snapshots
 // (Post Snapshots tab). Snapshots are only ever added, never changed.
 // ===========================================================================
-function labelFor_(r) { return String(r.figure || r.title || r.caption_start || '').slice(0, 70); }
+function labelFor_(r) { return String((r.figure && r.figure !== '-' ? r.figure : '') || r.title || r.caption_start || '').slice(0, 70); }
 function ageHours_(r, now) { return Math.round(((now || Date.now()) - new Date(r.posted_at).getTime()) / 360000) / 10; }
 
-function fetchMetricsFor_(posts) {
+// haveFollows: post ids that already hold a follows number. For posts over 45 days old that
+// number has stopped moving, so the extra call is skipped.
+function fetchMetricsFor_(posts, haveFollows) {
   const fb = posts.filter(function (r) { return r.platform === 'FB'; }).map(function (r) {
     const id = String(r.post_id).replace(/^FB:/, '');
-    return { post_id: r.post_id, story_id: /^\d+_\d+$/.test(id) ? id : '', video_id: String(r.video_id || ''), media_type: r.media_type };
+    return { post_id: r.post_id, story_id: /^\d+_\d+$/.test(id) ? id : '', video_id: String(r.video_id || ''), media_type: r.media_type,
+      skip_follows: !!(haveFollows && haveFollows[r.post_id] && Date.now() - new Date(r.posted_at).getTime() > 45 * 86400000) };
   });
   const out = fb.length ? fetchFbMetrics_(fb) : {};
   const ig = posts.filter(function (r) { return r.platform === 'IG'; });
@@ -57,12 +60,14 @@ function refreshAllMetrics_() {
   const older = posts.filter(function (r) { return recent.indexOf(r) < 0; });
   const rot = older.length ? (Number(props_().getProperty('WA2_ROT')) || 0) % older.length : 0;
   const order = recent.concat(older.slice(rot), older.slice(0, rot));
+  const haveFollows = {};
+  readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { if (m.follows !== '' && m.follows !== undefined) haveFollows[m.post_id] = true; });
   const fresh = {};
   let done = 0;
   for (let i = 0; i < order.length; i += 25) {
     if (Date.now() - RUN_STARTED > WA2.BUDGET_MS) break;
     const batch = order.slice(i, i + 25);
-    const got = fetchMetricsFor_(batch);
+    const got = fetchMetricsFor_(batch, haveFollows);
     Object.keys(got).forEach(function (k) { fresh[k] = got[k]; });
     done += batch.length;
   }
