@@ -63,4 +63,7 @@ assert.strictEqual(d.getMonth() + '-' + d.getDate() + '-' + d.getFullYear(), '11
 const d2 = L.nextHardDate_('Died Dec 6, 1955; born Feb 24, 1874', new Date(2026, 11, 7));
 assert.strictEqual(d2.getMonth() + '-' + d2.getDate() + '-' + d2.getFullYear(), '1-24-2027');
 assert.strictEqual(L.nextHardDate_('See package', new Date()), null);
+
+assert.strictEqual(L.audienceFor_('Companion'), 'Subscriber');
+assert.strictEqual(L.audienceFor_('Portrait'), 'Public');
 console.log('all logic tests pass');

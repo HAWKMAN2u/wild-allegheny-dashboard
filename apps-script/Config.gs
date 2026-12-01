@@ -15,12 +15,12 @@ const WA2 = {
   LIVE_SHEET_ID: '12nbnpzAchKLagsVo9MMFAebBIBlr0cmI7QyqVlnjFGI',
   BUDGET_MS: 230 * 1000,   // measured from the start of the whole run; Google stops a run at 360 s
   TAB: { POSTS: 'Posts', METRICS: 'Metrics', SNAPS: 'Post Snapshots', PORTRAITS: 'Portraits',
-         DASH: 'Dashboard', RUNLOG: 'Run Log', OLD_LOG: 'Posted Log', OLD_TRACKER: 'Portrait Tracker' }
+         DASH: 'Dashboard', RUNLOG: 'Run Log', PROBE: 'Audience Probe', OLD_LOG: 'Posted Log', OLD_TRACKER: 'Portrait Tracker' }
 };
 
 const POSTS_H = ['post_id', 'platform', 'posted_at', 'format', 'lane', 'title', 'subject', 'figure',
   'link', 'caption_start', 'media_type', 'video_id', 'duration_sec', 'companion_of', 'ranked',
-  'auto_lane', 'notes'];
+  'auto_lane', 'notes', 'audience'];   // new columns are only ever added at the end
 
 // Metrics: row 1 is the column name, row 2 is the exact source of that number.
 const METRICS_H = ['post_id', 'posted_at', 'lane', 'format', 'label', 'updated_at', 'age_hours',

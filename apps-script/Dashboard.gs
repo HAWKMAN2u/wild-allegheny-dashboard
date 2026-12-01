@@ -19,9 +19,10 @@ function buildDashboard_() {
 
   titles.push(0);
   push(['WILD ALLEGHENY DASHBOARD', '', '', 'Updated', now, '', isLive_() ? 'LIVE workbook' : 'TEST COPY']);
-  push(['Facebook public posts. Companion posts are left out of every ranking. Where each number comes from is on row 2 of the Metrics tab.']);
+  push(['Facebook public posts. Subscriber and companion posts are left out of every ranking and shown in their own section. Where each number comes from is on row 2 of the Metrics tab.']);
 
-  const ranked = posts.filter(function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION; })
+  const isRanked = function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION && r.audience !== AUD.SUB; };
+  const ranked = posts.filter(isRanked)
     .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; });
   const line = function (x, first) {
     pct[out.length + ':5'] = true;
@@ -50,6 +51,14 @@ function buildDashboard_() {
   head(['Lane', 'Post', 'Posted', 'Format', 'Views', 'Hook rate', 'Reactions', 'Shares', 'Score', 'Link']);
   ranked.filter(function (x) { return now - new Date(x.r.posted_at) < 14 * 86400000 && num_(x.m.views) !== null; }).sort(byScore).slice(0, 10)
     .forEach(function (x) { push(line(x, x.r.lane)); });
+
+  title('SUBSCRIBER POSTS, LAST 30 DAYS (not ranked)');
+  head(['Lane', 'Post', 'Posted', 'Format', 'Views', 'Hook rate', 'Reactions', 'Shares', 'Score', 'Link']);
+  const subs = posts.filter(function (r) { return r.platform === 'FB' && !isRanked(r) && now - new Date(r.posted_at) < 30 * 86400000; })
+    .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; });
+  subs.sort(function (a, b) { return (num_(b.m.views) || 0) - (num_(a.m.views) || 0); }).slice(0, 8).forEach(function (x) { push(line(x, x.r.audience === AUD.SUB ? 'Subscriber' : x.r.lane)); });
+  const subViews = median_(subs.map(function (x) { return num_(x.m.views); }).filter(function (x) { return x !== null; }));
+  push(['Posts: ' + subs.length, 'Median views: ' + (subViews === null ? 'none yet' : subViews)]);
 
   // Portraits planning
   const psh = ss.getSheetByName(WA2.TAB.PORTRAITS);
@@ -84,7 +93,7 @@ function buildDashboard_() {
     if (age < 24 * 8 && new Date(r.posted_at).getTime() > firstSnap - 24 * 3600000) missed += missedWindows_(age, have[r.post_id]).filter(function (w) { return w === '24h' || w === '72h'; }).length;
   });
   push(['Posts in the log', posts.length]);
-  push(['Companion posts (not ranked)', posts.filter(function (r) { return r.lane === LANE.COMPANION; }).length]);
+  push(['Subscriber and companion posts (not ranked)', posts.filter(function (r) { return r.platform === 'FB' && !isRanked(r); }).length]);
   push(['Ranked posts with no Views number', ranked.filter(function (x) { return num_(x.m.views) === null; }).length]);
   push(['Snapshots saved in the last 7 days', week]);
   push(['24h or 72h snapshots missed, posts from the last 8 days', missed]);

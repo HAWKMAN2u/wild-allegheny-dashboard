@@ -239,3 +239,32 @@ function fetchIgMetrics_(items) {
   });
   return out;
 }
+
+// ---- One-time test: does Facebook say which posts are subscriber-only? ----
+// Reads two plain fields for the 30 newest posts and writes them beside the script's own
+// guess, in a tab called Audience Probe. It changes nothing else.
+function probeAudience_() {
+  const ss = ss_();
+  if (ss.getSheetByName(WA2.TAB.PROBE)) return 'already done';
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const posts = readTable_(WA2.TAB.POSTS, 1).rows.filter(function (r) { return /^FB:\d+_\d+$/.test(r.post_id); }).slice(0, 30);
+  const fields = ['privacy', 'is_eligible_for_promotion', 'status_type', 'is_hidden', 'promotable_id'];
+  const urls = [];
+  posts.forEach(function (r) { fields.forEach(function (f) { urls.push(G_BASE + String(r.post_id).replace('FB:', '') + '?fields=' + f + tok); }); });
+  const res = gAll_(urls);
+  const out = [['post_id', 'posted_at', 'script guess', 'lane', 'caption_start'].concat(fields)];
+  posts.forEach(function (r, i) {
+    const row = [r.post_id, r.posted_at, r.audience, r.lane, r.caption_start];
+    fields.forEach(function (f, j) {
+      const x = res[i * fields.length + j];
+      let v = 'no answer (' + x.code + ')';
+      if (x.code === 200) { try { const b = JSON.parse(x.text); v = b[f] === undefined ? 'not given' : JSON.stringify(b[f]); } catch (e) { v = 'unreadable'; } }
+      row.push(String(v).slice(0, 200));
+    });
+    out.push(row);
+  });
+  const sh = ss.insertSheet(WA2.TAB.PROBE);
+  sh.getRange(1, 1, out.length, 1).setNumberFormat('@');
+  sh.getRange(1, 1, out.length, out[0].length).setValues(out);
+  return 'checked ' + posts.length + ' posts';
+}

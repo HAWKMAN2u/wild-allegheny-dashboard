@@ -3,6 +3,8 @@
 // ===========================================================================
 const LANE = { PORTRAIT: 'Portrait', PLACE: 'Place and lore', MORNING: 'Morning photo',
   WILD: 'Trail cam and wildlife', PERSONAL: 'Personal and page', COMPANION: 'Companion' };
+const AUD = { PUBLIC: 'Public', SUB: 'Subscriber' };
+function audienceFor_(lane) { return lane === LANE.COMPANION ? AUD.SUB : AUD.PUBLIC; }
 const LANE_ORDER = ['Portrait', 'Place and lore', 'Morning photo', 'Trail cam and wildlife', 'Personal and page'];
 
 const WILD_WORDS = ['deer', 'buck', 'bucks', 'doe', 'fawn', 'bear', 'cub', 'fisher', 'fishers', 'coyote',

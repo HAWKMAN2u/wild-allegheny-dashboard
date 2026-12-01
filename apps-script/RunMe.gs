@@ -38,7 +38,12 @@ function step1_build() {
 function step2_refreshNow() {
   return guarded_('step2_refreshNow', function () {
     ensureTabs_();
-    return { posts: syncPosts_(false), metrics: refreshAllMetrics_(), portraits: updatePortraits_(), dashboard: buildDashboard_() };
+    const res = { posts: syncPosts_(false) };
+    try { res.audience_test = probeAudience_(); } catch (e) { res.audience_test = 'failed: ' + scrub_(String(e)).slice(0, 150); }
+    res.metrics = refreshAllMetrics_();
+    res.portraits = updatePortraits_();
+    res.dashboard = buildDashboard_();
+    return res;
   });
 }
 

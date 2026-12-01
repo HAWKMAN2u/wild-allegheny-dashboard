@@ -38,7 +38,7 @@ function updatePortraits_() {
 
   const byFigure = {};
   posts.forEach(function (r) {
-    if (r.platform !== 'FB' || r.lane !== LANE.PORTRAIT || !r.figure) return;
+    if (r.platform !== 'FB' || r.lane !== LANE.PORTRAIT || !r.figure || r.figure === '-' || r.audience === AUD.SUB) return;
     (byFigure[norm_(r.figure)] = byFigure[norm_(r.figure)] || []).push(r);
   });
 

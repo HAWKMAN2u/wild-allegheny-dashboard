@@ -3,6 +3,8 @@
 // You can type over format, lane, title, subject, figure and notes. The script
 // only fills blanks (type a dash in figure to say "no figure"), except that it may re-decide a lane it chose itself while
 // the post is under four days old (that is how companions get spotted).
+// audience is Public or Subscriber. The script's guess is: a companion post is a subscriber
+// post. Type over it on any row; only Public posts are ranked.
 // ===========================================================================
 function figureNames_() {
   let t = readTable_(WA2.TAB.PORTRAITS, 1).rows.map(function (r) { return r['Figure']; });
@@ -16,7 +18,7 @@ function figureNames_() {
 function newPostRow_(platform, p) {
   return { post_id: platform + ':' + p.id, platform: platform, posted_at: p.time, format: '', lane: '', title: p.title || '',
     subject: '', figure: '', link: p.link, caption_start: String(p.message || '').replace(/\s+/g, ' ').trim().slice(0, 100),
-    media_type: p.media_type, video_id: p.video_id || '', duration_sec: '', companion_of: '', ranked: true, auto_lane: '', notes: '' };
+    media_type: p.media_type, video_id: p.video_id || '', duration_sec: '', companion_of: '', ranked: true, auto_lane: '', notes: '', audience: '' };
 }
 
 // full = true reads the whole page history and carries over the old log. Otherwise the last 4 days.
@@ -125,12 +127,14 @@ function syncPosts_(full) {
     const r = x.r, text = x.c.text || r.caption_start;
     if (!r.figure && r.platform === 'FB') { const f = matchFigure_((r.title || '') + ' ' + text, index); if (f) r.figure = f; }
     const hand = r.lane && r.lane !== r.auto_lane;
+    const guessBefore = audienceFor_(r.auto_lane);
     if (!hand) {
       const comp = r.post_id in pairs;
       r.lane = laneFor_({ media_type: r.media_type, hour: etHour_(new Date(x.time)), text: text, figure: r.figure, old_type: x.c.old_type, companion: comp });
       r.auto_lane = r.lane;
       r.companion_of = comp ? pairs[r.post_id] : '';
     }
+    if (!r.audience || r.audience === guessBefore) r.audience = audienceFor_(r.lane);
     if (!r.format) r.format = formatFor_({ media_type: r.media_type, duration_sec: r.duration_sec, title: r.title, text: text });
   };
   inScope.forEach(decide);
@@ -147,7 +151,10 @@ function syncPosts_(full) {
     const twin = fbByCaption[norm_(r.caption_start).slice(0, 60)];
     if (twin) { r.lane = r.auto_lane = twin.lane; if (!r.figure) r.figure = twin.figure; if (!r.title) r.title = twin.title; }
   });
-  rows.forEach(function (r) { r.ranked = r.lane !== LANE.COMPANION; });
+  rows.forEach(function (r) {
+    if (!r.audience) r.audience = audienceFor_(r.lane);
+    r.ranked = r.lane !== LANE.COMPANION && r.audience === AUD.PUBLIC;
+  });
 
   rows.sort(function (a, b) { return new Date(b.posted_at) - new Date(a.posted_at); });
   writeTable_(WA2.TAB.POSTS, POSTS_H, rows, 1, ['post_id', 'video_id', 'companion_of']);

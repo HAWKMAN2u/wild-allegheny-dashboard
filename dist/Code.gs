@@ -38,7 +38,12 @@ function step1_build() {
 function step2_refreshNow() {
   return guarded_('step2_refreshNow', function () {
     ensureTabs_();
-    return { posts: syncPosts_(false), metrics: refreshAllMetrics_(), portraits: updatePortraits_(), dashboard: buildDashboard_() };
+    const res = { posts: syncPosts_(false) };
+    try { res.audience_test = probeAudience_(); } catch (e) { res.audience_test = 'failed: ' + scrub_(String(e)).slice(0, 150); }
+    res.metrics = refreshAllMetrics_();
+    res.portraits = updatePortraits_();
+    res.dashboard = buildDashboard_();
+    return res;
   });
 }
 
@@ -109,12 +114,12 @@ const WA2 = {
   LIVE_SHEET_ID: '12nbnpzAchKLagsVo9MMFAebBIBlr0cmI7QyqVlnjFGI',
   BUDGET_MS: 230 * 1000,   // measured from the start of the whole run; Google stops a run at 360 s
   TAB: { POSTS: 'Posts', METRICS: 'Metrics', SNAPS: 'Post Snapshots', PORTRAITS: 'Portraits',
-         DASH: 'Dashboard', RUNLOG: 'Run Log', OLD_LOG: 'Posted Log', OLD_TRACKER: 'Portrait Tracker' }
+         DASH: 'Dashboard', RUNLOG: 'Run Log', PROBE: 'Audience Probe', OLD_LOG: 'Posted Log', OLD_TRACKER: 'Portrait Tracker' }
 };
 
 const POSTS_H = ['post_id', 'platform', 'posted_at', 'format', 'lane', 'title', 'subject', 'figure',
   'link', 'caption_start', 'media_type', 'video_id', 'duration_sec', 'companion_of', 'ranked',
-  'auto_lane', 'notes'];
+  'auto_lane', 'notes', 'audience'];   // new columns are only ever added at the end
 
 // Metrics: row 1 is the column name, row 2 is the exact source of that number.
 const METRICS_H = ['post_id', 'posted_at', 'lane', 'format', 'label', 'updated_at', 'age_hours',
@@ -225,6 +230,8 @@ function guarded_(name, fn) {
 // ===========================================================================
 const LANE = { PORTRAIT: 'Portrait', PLACE: 'Place and lore', MORNING: 'Morning photo',
   WILD: 'Trail cam and wildlife', PERSONAL: 'Personal and page', COMPANION: 'Companion' };
+const AUD = { PUBLIC: 'Public', SUB: 'Subscriber' };
+function audienceFor_(lane) { return lane === LANE.COMPANION ? AUD.SUB : AUD.PUBLIC; }
 const LANE_ORDER = ['Portrait', 'Place and lore', 'Morning photo', 'Trail cam and wildlife', 'Personal and page'];
 
 const WILD_WORDS = ['deer', 'buck', 'bucks', 'doe', 'fawn', 'bear', 'cub', 'fisher', 'fishers', 'coyote',
@@ -659,11 +666,42 @@ function fetchIgMetrics_(items) {
   return out;
 }
 
+// ---- One-time test: does Facebook say which posts are subscriber-only? ----
+// Reads two plain fields for the 30 newest posts and writes them beside the script's own
+// guess, in a tab called Audience Probe. It changes nothing else.
+function probeAudience_() {
+  const ss = ss_();
+  if (ss.getSheetByName(WA2.TAB.PROBE)) return 'already done';
+  const tok = '&access_token=' + encodeURIComponent(token_());
+  const posts = readTable_(WA2.TAB.POSTS, 1).rows.filter(function (r) { return /^FB:\d+_\d+$/.test(r.post_id); }).slice(0, 30);
+  const fields = ['privacy', 'is_eligible_for_promotion', 'status_type', 'is_hidden', 'promotable_id'];
+  const urls = [];
+  posts.forEach(function (r) { fields.forEach(function (f) { urls.push(G_BASE + String(r.post_id).replace('FB:', '') + '?fields=' + f + tok); }); });
+  const res = gAll_(urls);
+  const out = [['post_id', 'posted_at', 'script guess', 'lane', 'caption_start'].concat(fields)];
+  posts.forEach(function (r, i) {
+    const row = [r.post_id, r.posted_at, r.audience, r.lane, r.caption_start];
+    fields.forEach(function (f, j) {
+      const x = res[i * fields.length + j];
+      let v = 'no answer (' + x.code + ')';
+      if (x.code === 200) { try { const b = JSON.parse(x.text); v = b[f] === undefined ? 'not given' : JSON.stringify(b[f]); } catch (e) { v = 'unreadable'; } }
+      row.push(String(v).slice(0, 200));
+    });
+    out.push(row);
+  });
+  const sh = ss.insertSheet(WA2.TAB.PROBE);
+  sh.getRange(1, 1, out.length, 1).setNumberFormat('@');
+  sh.getRange(1, 1, out.length, out[0].length).setValues(out);
+  return 'checked ' + posts.length + ' posts';
+}
+
 // ===========================================================================
 // Posts.gs. The one standard log. One row per post per platform.
 // You can type over format, lane, title, subject, figure and notes. The script
 // only fills blanks (type a dash in figure to say "no figure"), except that it may re-decide a lane it chose itself while
 // the post is under four days old (that is how companions get spotted).
+// audience is Public or Subscriber. The script's guess is: a companion post is a subscriber
+// post. Type over it on any row; only Public posts are ranked.
 // ===========================================================================
 function figureNames_() {
   let t = readTable_(WA2.TAB.PORTRAITS, 1).rows.map(function (r) { return r['Figure']; });
@@ -677,7 +715,7 @@ function figureNames_() {
 function newPostRow_(platform, p) {
   return { post_id: platform + ':' + p.id, platform: platform, posted_at: p.time, format: '', lane: '', title: p.title || '',
     subject: '', figure: '', link: p.link, caption_start: String(p.message || '').replace(/\s+/g, ' ').trim().slice(0, 100),
-    media_type: p.media_type, video_id: p.video_id || '', duration_sec: '', companion_of: '', ranked: true, auto_lane: '', notes: '' };
+    media_type: p.media_type, video_id: p.video_id || '', duration_sec: '', companion_of: '', ranked: true, auto_lane: '', notes: '', audience: '' };
 }
 
 // full = true reads the whole page history and carries over the old log. Otherwise the last 4 days.
@@ -786,12 +824,14 @@ function syncPosts_(full) {
     const r = x.r, text = x.c.text || r.caption_start;
     if (!r.figure && r.platform === 'FB') { const f = matchFigure_((r.title || '') + ' ' + text, index); if (f) r.figure = f; }
     const hand = r.lane && r.lane !== r.auto_lane;
+    const guessBefore = audienceFor_(r.auto_lane);
     if (!hand) {
       const comp = r.post_id in pairs;
       r.lane = laneFor_({ media_type: r.media_type, hour: etHour_(new Date(x.time)), text: text, figure: r.figure, old_type: x.c.old_type, companion: comp });
       r.auto_lane = r.lane;
       r.companion_of = comp ? pairs[r.post_id] : '';
     }
+    if (!r.audience || r.audience === guessBefore) r.audience = audienceFor_(r.lane);
     if (!r.format) r.format = formatFor_({ media_type: r.media_type, duration_sec: r.duration_sec, title: r.title, text: text });
   };
   inScope.forEach(decide);
@@ -808,7 +848,10 @@ function syncPosts_(full) {
     const twin = fbByCaption[norm_(r.caption_start).slice(0, 60)];
     if (twin) { r.lane = r.auto_lane = twin.lane; if (!r.figure) r.figure = twin.figure; if (!r.title) r.title = twin.title; }
   });
-  rows.forEach(function (r) { r.ranked = r.lane !== LANE.COMPANION; });
+  rows.forEach(function (r) {
+    if (!r.audience) r.audience = audienceFor_(r.lane);
+    r.ranked = r.lane !== LANE.COMPANION && r.audience === AUD.PUBLIC;
+  });
 
   rows.sort(function (a, b) { return new Date(b.posted_at) - new Date(a.posted_at); });
   writeTable_(WA2.TAB.POSTS, POSTS_H, rows, 1, ['post_id', 'video_id', 'companion_of']);
@@ -978,7 +1021,7 @@ function updatePortraits_() {
 
   const byFigure = {};
   posts.forEach(function (r) {
-    if (r.platform !== 'FB' || r.lane !== LANE.PORTRAIT || !r.figure) return;
+    if (r.platform !== 'FB' || r.lane !== LANE.PORTRAIT || !r.figure || r.figure === '-' || r.audience === AUD.SUB) return;
     (byFigure[norm_(r.figure)] = byFigure[norm_(r.figure)] || []).push(r);
   });
 
@@ -1041,9 +1084,10 @@ function buildDashboard_() {
 
   titles.push(0);
   push(['WILD ALLEGHENY DASHBOARD', '', '', 'Updated', now, '', isLive_() ? 'LIVE workbook' : 'TEST COPY']);
-  push(['Facebook public posts. Companion posts are left out of every ranking. Where each number comes from is on row 2 of the Metrics tab.']);
+  push(['Facebook public posts. Subscriber and companion posts are left out of every ranking and shown in their own section. Where each number comes from is on row 2 of the Metrics tab.']);
 
-  const ranked = posts.filter(function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION; })
+  const isRanked = function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION && r.audience !== AUD.SUB; };
+  const ranked = posts.filter(isRanked)
     .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; });
   const line = function (x, first) {
     pct[out.length + ':5'] = true;
@@ -1072,6 +1116,14 @@ function buildDashboard_() {
   head(['Lane', 'Post', 'Posted', 'Format', 'Views', 'Hook rate', 'Reactions', 'Shares', 'Score', 'Link']);
   ranked.filter(function (x) { return now - new Date(x.r.posted_at) < 14 * 86400000 && num_(x.m.views) !== null; }).sort(byScore).slice(0, 10)
     .forEach(function (x) { push(line(x, x.r.lane)); });
+
+  title('SUBSCRIBER POSTS, LAST 30 DAYS (not ranked)');
+  head(['Lane', 'Post', 'Posted', 'Format', 'Views', 'Hook rate', 'Reactions', 'Shares', 'Score', 'Link']);
+  const subs = posts.filter(function (r) { return r.platform === 'FB' && !isRanked(r) && now - new Date(r.posted_at) < 30 * 86400000; })
+    .map(function (r) { return { r: r, m: metrics[r.post_id] || {} }; });
+  subs.sort(function (a, b) { return (num_(b.m.views) || 0) - (num_(a.m.views) || 0); }).slice(0, 8).forEach(function (x) { push(line(x, x.r.audience === AUD.SUB ? 'Subscriber' : x.r.lane)); });
+  const subViews = median_(subs.map(function (x) { return num_(x.m.views); }).filter(function (x) { return x !== null; }));
+  push(['Posts: ' + subs.length, 'Median views: ' + (subViews === null ? 'none yet' : subViews)]);
 
   // Portraits planning
   const psh = ss.getSheetByName(WA2.TAB.PORTRAITS);
@@ -1106,7 +1158,7 @@ function buildDashboard_() {
     if (age < 24 * 8 && new Date(r.posted_at).getTime() > firstSnap - 24 * 3600000) missed += missedWindows_(age, have[r.post_id]).filter(function (w) { return w === '24h' || w === '72h'; }).length;
   });
   push(['Posts in the log', posts.length]);
-  push(['Companion posts (not ranked)', posts.filter(function (r) { return r.lane === LANE.COMPANION; }).length]);
+  push(['Subscriber and companion posts (not ranked)', posts.filter(function (r) { return r.platform === 'FB' && !isRanked(r); }).length]);
   push(['Ranked posts with no Views number', ranked.filter(function (x) { return num_(x.m.views) === null; }).length]);
   push(['Snapshots saved in the last 7 days', week]);
   push(['24h or 72h snapshots missed, posts from the last 8 days', missed]);
