@@ -438,25 +438,32 @@ function gGet_(url) {
   const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   return { code: r.getResponseCode(), text: r.getContentText() };
 }
-// Google limits how fast one script may call one host, so requests go out twenty at a time,
-// no faster than one batch every second and a half, and a refused batch waits and tries again.
+// Google limits how fast one script may call one host. Twenty at once was refused on
+// 2026-12-01 and ten at once passed, so requests go out ten at a time, at most one batch a
+// second. A refused batch waits and tries again. If it is still refused, those requests
+// come back as "not answered" (code 0) so the run keeps what it already has.
 function gAll_(urls) {
   const out = [];
-  for (let i = 0; i < urls.length; i += 20) {
+  let refused = 0;
+  for (let i = 0; i < urls.length; i += 10) {
     const t0 = Date.now();
-    const batch = urls.slice(i, i + 20).map(function (u) { return { url: u, muteHttpExceptions: true }; });
+    const batch = urls.slice(i, i + 10).map(function (u) { return { url: u, muteHttpExceptions: true }; });
     let res = null;
-    for (let attempt = 0; attempt < 4 && !res; attempt++) {
+    // Past 290 seconds, stop asking so the run can still save what it has before Google's 360 second cutoff.
+    const late = Date.now() - RUN_STARTED > 290000;
+    for (let attempt = 0; attempt < 3 && !res && refused < 3 && !late; attempt++) {
       try { res = UrlFetchApp.fetchAll(batch); }
       catch (e) {
-        if (attempt === 3 || !/too many times|rateMax/i.test(String(e))) throw e;
-        Utilities.sleep(5000 * (attempt + 1));
+        if (!/too many times|rateMax/i.test(String(e))) throw e;
+        Utilities.sleep(15000);
       }
     }
-    res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+    if (res) res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+    else { refused++; batch.forEach(function () { out.push({ code: 0, text: '' }); }); }
     const spent = Date.now() - t0;
-    if (i + 20 < urls.length && spent < 1500) Utilities.sleep(1500 - spent);
+    if (i + 10 < urls.length && spent < 1000) Utilities.sleep(1000 - spent);
   }
+  if (refused) log_('gAll_', 'rate limited', refused + ' batches not answered; they will be picked up next run');
   return out;
 }
 
@@ -841,7 +848,7 @@ function writeMetrics_(posts, fresh) {
   const rows = posts.map(function (r) {
     const m = old[r.post_id] || { post_id: r.post_id };
     const f = fresh[r.post_id];
-    if (f) {
+    if (f && f.served) {
       fields.forEach(function (k) { if (f[k] !== undefined) m[k] = f[k]; });
       m.served = f.served; m.fetch_note = f.note || ''; m.updated_at = now;
     }
@@ -865,11 +872,18 @@ function writeMetrics_(posts, fresh) {
 function refreshAllMetrics_() {
   const started = Date.now();
   const posts = readTable_(WA2.TAB.POSTS, 1).rows;
-  // Posts under 30 days old always go first. Older ones follow, starting where the last run stopped.
-  const recent = posts.filter(function (r) { return started - new Date(r.posted_at).getTime() < 30 * 86400000; });
-  const older = posts.filter(function (r) { return recent.indexOf(r) < 0; });
+  // Order: posts that have never had numbers pulled, then posts under 14 days old, then the
+  // older ones starting where the last run stopped. Companions over a week old are left alone.
+  const seen = {};
+  readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { if (m.updated_at !== '' && m.updated_at !== undefined) seen[m.post_id] = true; });
+  const age = function (r) { return started - new Date(r.posted_at).getTime(); };
+  const live = posts.filter(function (r) { return !(r.lane === LANE.COMPANION && age(r) > 7 * 86400000 && seen[r.post_id]); });
+  const fresh0 = live.filter(function (r) { return !seen[r.post_id]; });
+  const recent = live.filter(function (r) { return seen[r.post_id] && age(r) < 14 * 86400000; });
+  const older = live.filter(function (r) { return seen[r.post_id] && age(r) >= 14 * 86400000; });
   const rot = older.length ? (Number(props_().getProperty('WA2_ROT')) || 0) % older.length : 0;
-  const order = recent.concat(older.slice(rot), older.slice(0, rot));
+  const order = fresh0.concat(recent, older.slice(rot), older.slice(0, rot));
+  const head = fresh0.length + recent.length;
   const haveFollows = {};
   readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { if (m.follows !== '' && m.follows !== undefined) haveFollows[m.post_id] = true; });
   const fresh = {};
@@ -881,9 +895,9 @@ function refreshAllMetrics_() {
     Object.keys(got).forEach(function (k) { fresh[k] = got[k]; });
     done += batch.length;
   }
-  if (done < order.length) props_().setProperty('WA2_ROT', String(rot + Math.max(done - recent.length, 0)));
+  if (done < order.length) props_().setProperty('WA2_ROT', String(rot + Math.max(done - head, 0)));
   writeMetrics_(posts, fresh);
-  return { posts: posts.length, refreshed: done, left_for_next_run: posts.length - done };
+  return { posts: posts.length, refreshed: Math.min(done, order.length), never_pulled_yet: Math.max(fresh0.length - done, 0), older_left_for_next_run: Math.max(order.length - done, 0) };
 }
 
 // Hourly: any post inside a 24h, 72h, 10 day or 3 month window gets its numbers pulled

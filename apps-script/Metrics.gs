@@ -31,7 +31,7 @@ function writeMetrics_(posts, fresh) {
   const rows = posts.map(function (r) {
     const m = old[r.post_id] || { post_id: r.post_id };
     const f = fresh[r.post_id];
-    if (f) {
+    if (f && f.served) {
       fields.forEach(function (k) { if (f[k] !== undefined) m[k] = f[k]; });
       m.served = f.served; m.fetch_note = f.note || ''; m.updated_at = now;
     }
@@ -55,11 +55,18 @@ function writeMetrics_(posts, fresh) {
 function refreshAllMetrics_() {
   const started = Date.now();
   const posts = readTable_(WA2.TAB.POSTS, 1).rows;
-  // Posts under 30 days old always go first. Older ones follow, starting where the last run stopped.
-  const recent = posts.filter(function (r) { return started - new Date(r.posted_at).getTime() < 30 * 86400000; });
-  const older = posts.filter(function (r) { return recent.indexOf(r) < 0; });
+  // Order: posts that have never had numbers pulled, then posts under 14 days old, then the
+  // older ones starting where the last run stopped. Companions over a week old are left alone.
+  const seen = {};
+  readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { if (m.updated_at !== '' && m.updated_at !== undefined) seen[m.post_id] = true; });
+  const age = function (r) { return started - new Date(r.posted_at).getTime(); };
+  const live = posts.filter(function (r) { return !(r.lane === LANE.COMPANION && age(r) > 7 * 86400000 && seen[r.post_id]); });
+  const fresh0 = live.filter(function (r) { return !seen[r.post_id]; });
+  const recent = live.filter(function (r) { return seen[r.post_id] && age(r) < 14 * 86400000; });
+  const older = live.filter(function (r) { return seen[r.post_id] && age(r) >= 14 * 86400000; });
   const rot = older.length ? (Number(props_().getProperty('WA2_ROT')) || 0) % older.length : 0;
-  const order = recent.concat(older.slice(rot), older.slice(0, rot));
+  const order = fresh0.concat(recent, older.slice(rot), older.slice(0, rot));
+  const head = fresh0.length + recent.length;
   const haveFollows = {};
   readTable_(WA2.TAB.METRICS, 2).rows.forEach(function (m) { if (m.follows !== '' && m.follows !== undefined) haveFollows[m.post_id] = true; });
   const fresh = {};
@@ -71,9 +78,9 @@ function refreshAllMetrics_() {
     Object.keys(got).forEach(function (k) { fresh[k] = got[k]; });
     done += batch.length;
   }
-  if (done < order.length) props_().setProperty('WA2_ROT', String(rot + Math.max(done - recent.length, 0)));
+  if (done < order.length) props_().setProperty('WA2_ROT', String(rot + Math.max(done - head, 0)));
   writeMetrics_(posts, fresh);
-  return { posts: posts.length, refreshed: done, left_for_next_run: posts.length - done };
+  return { posts: posts.length, refreshed: Math.min(done, order.length), never_pulled_yet: Math.max(fresh0.length - done, 0), older_left_for_next_run: Math.max(order.length - done, 0) };
 }
 
 // Hourly: any post inside a 24h, 72h, 10 day or 3 month window gets its numbers pulled

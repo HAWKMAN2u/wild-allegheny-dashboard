@@ -19,25 +19,32 @@ function gGet_(url) {
   const r = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
   return { code: r.getResponseCode(), text: r.getContentText() };
 }
-// Google limits how fast one script may call one host, so requests go out twenty at a time,
-// no faster than one batch every second and a half, and a refused batch waits and tries again.
+// Google limits how fast one script may call one host. Twenty at once was refused on
+// 2026-12-01 and ten at once passed, so requests go out ten at a time, at most one batch a
+// second. A refused batch waits and tries again. If it is still refused, those requests
+// come back as "not answered" (code 0) so the run keeps what it already has.
 function gAll_(urls) {
   const out = [];
-  for (let i = 0; i < urls.length; i += 20) {
+  let refused = 0;
+  for (let i = 0; i < urls.length; i += 10) {
     const t0 = Date.now();
-    const batch = urls.slice(i, i + 20).map(function (u) { return { url: u, muteHttpExceptions: true }; });
+    const batch = urls.slice(i, i + 10).map(function (u) { return { url: u, muteHttpExceptions: true }; });
     let res = null;
-    for (let attempt = 0; attempt < 4 && !res; attempt++) {
+    // Past 290 seconds, stop asking so the run can still save what it has before Google's 360 second cutoff.
+    const late = Date.now() - RUN_STARTED > 290000;
+    for (let attempt = 0; attempt < 3 && !res && refused < 3 && !late; attempt++) {
       try { res = UrlFetchApp.fetchAll(batch); }
       catch (e) {
-        if (attempt === 3 || !/too many times|rateMax/i.test(String(e))) throw e;
-        Utilities.sleep(5000 * (attempt + 1));
+        if (!/too many times|rateMax/i.test(String(e))) throw e;
+        Utilities.sleep(15000);
       }
     }
-    res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+    if (res) res.forEach(function (r) { out.push({ code: r.getResponseCode(), text: r.getContentText() }); });
+    else { refused++; batch.forEach(function () { out.push({ code: 0, text: '' }); }); }
     const spent = Date.now() - t0;
-    if (i + 20 < urls.length && spent < 1500) Utilities.sleep(1500 - spent);
+    if (i + 10 < urls.length && spent < 1000) Utilities.sleep(1000 - spent);
   }
+  if (refused) log_('gAll_', 'rate limited', refused + ' batches not answered; they will be picked up next run');
   return out;
 }
 
