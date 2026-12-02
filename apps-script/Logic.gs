@@ -237,3 +237,13 @@ function sunTimes_(date, lat, lon) {
   };
   return { sunrise: calc(true), sunset: calc(false) };
 }
+
+// Share of distinct words two caption openings have in common (0 to 1).
+function wordOverlap_(a, b) {
+  const words = function (s) { const o = {}; norm_(s).replace(/[^a-z0-9 ]/g, ' ').split(' ').forEach(function (w) { if (w.length > 2) o[w] = true; }); return o; };
+  const A = words(a), B = words(b);
+  const ka = Object.keys(A), kb = Object.keys(B);
+  if (!ka.length || !kb.length) return 0;
+  const both = ka.filter(function (w) { return B[w]; }).length;
+  return both / Math.min(ka.length, kb.length);
+}

@@ -72,6 +72,8 @@ c = L.pairCompanions_([   // Facebook's answer beats the reactions guess
   { id: 'pub', platform: 'FB', time: 120000, media_type: 'photo', reactions: 0, age_hours: 900, sub: false },
   { id: 'lone', platform: 'FB', time: 50 * H, media_type: 'photo', reactions: 9, age_hours: 800, sub: true }]);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), { s: 'm', lone: '' });
+assert.ok(L.wordOverlap_('The bridge inspector on the Kinzua Viaduct, a man named Charles P. Sta', 'The bridge inspector on the Kinzua Viaduct in McKean County was a man named Charles') > 0.6);
+assert.ok(L.wordOverlap_('The Austin Dam was finished in December 1909.', 'A buck was walking straight toward one of my cameras') < 0.4);
 console.log('all logic tests pass');
 { // sun and moon sanity for Franklin, PA on 2026-12-02 (expect sunrise near 7:27 AM EST, sunset near 4:51 PM EST)
   const s = L.sunTimes_(new Date(Date.UTC(2026, 11, 2, 15)), 41.3978, -79.8314);

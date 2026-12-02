@@ -488,6 +488,16 @@ function sunTimes_(date, lat, lon) {
   return { sunrise: calc(true), sunset: calc(false) };
 }
 
+// Share of distinct words two caption openings have in common (0 to 1).
+function wordOverlap_(a, b) {
+  const words = function (s) { const o = {}; norm_(s).replace(/[^a-z0-9 ]/g, ' ').split(' ').forEach(function (w) { if (w.length > 2) o[w] = true; }); return o; };
+  const A = words(a), B = words(b);
+  const ka = Object.keys(A), kb = Object.keys(B);
+  if (!ka.length || !kb.length) return 0;
+  const both = ka.filter(function (w) { return B[w]; }).length;
+  return both / Math.min(ka.length, kb.length);
+}
+
 // ===========================================================================
 // Graph.gs. Every call to Meta lives here. Metric names are the ones the old
 // engine proved against this page (see its Metrics.gs notes), used the same way:
@@ -956,7 +966,7 @@ function syncPosts_(full) {
   }));
   const decide = function (x) {
     const r = x.r, text = x.c.text || r.caption_start;
-    if (!r.figure && r.platform === 'FB') { const f = matchFigure_((r.title || '') + ' ' + text, index); if (f) r.figure = f; }
+    if (!r.figure) { const f = matchFigure_((r.title || '') + ' ' + text, index); if (f) r.figure = f; }
     const hand = r.lane && r.lane !== r.auto_lane;
     const guessBefore = audienceFor_(r.auto_lane);
     if (!hand) {
@@ -975,13 +985,21 @@ function syncPosts_(full) {
     const main = x.r.companion_of && byId[x.r.companion_of];
     if (main && x.r.figure && !main.figure) { main.figure = x.r.figure; decide(info(main)); }
   });
-  // An Instagram copy of a Facebook post takes that post's lane, figure and title.
-  const fbByCaption = {};
-  rows.forEach(function (r) { if (r.platform === 'FB' && r.lane !== LANE.COMPANION && r.caption_start) fbByCaption[norm_(r.caption_start).slice(0, 60)] = r; });
+  // An Instagram copy of a Facebook post takes that post's lane, figure and title. Captions are
+  // often reworded for Instagram, so the twin is the public Facebook post of the same kind,
+  // posted within two days, whose opening words overlap most (at least 40%).
+  const fbPublic = rows.filter(function (r) { return r.platform === 'FB' && r.lane !== LANE.COMPANION && r.audience !== AUD.SUB && r.caption_start; });
   rows.forEach(function (r) {
     if (r.platform !== 'IG' || (r.lane && r.lane !== r.auto_lane)) return;
-    const twin = fbByCaption[norm_(r.caption_start).slice(0, 60)];
-    if (twin) { r.lane = r.auto_lane = twin.lane; if (!r.figure) r.figure = twin.figure; if (!r.title) r.title = twin.title; }
+    const t = new Date(r.posted_at).getTime();
+    let best = null, bestScore = 0.4;
+    fbPublic.forEach(function (f) {
+      if (Math.abs(new Date(f.posted_at).getTime() - t) > 48 * 3600000) return;
+      if ((f.media_type === 'video') !== (r.media_type === 'video')) return;
+      const sc = wordOverlap_(f.caption_start, r.caption_start);
+      if (sc > bestScore) { bestScore = sc; best = f; }
+    });
+    if (best) { r.lane = r.auto_lane = best.lane; if (!r.figure) r.figure = best.figure; if (!r.title) r.title = best.title; r.notes = 'twin of ' + best.post_id; }
   });
   rows.forEach(function (r) {
     if (!r.audience) r.audience = audienceFor_(r.lane);
