@@ -276,6 +276,12 @@ function testInstagram_() {
   const tok = '&access_token=' + encodeURIComponent(token_());
   const posts = fetchIgPosts_(25);
   const report = { posts_listed: posts.length };
+  // Which permissions the token really carries.
+  try {
+    const pr = gGet_(G_BASE + 'me/permissions?' + tok.slice(1));
+    if (pr.code === 200) report.token_permissions = (JSON.parse(pr.text).data || []).filter(function (x) { return x.status === 'granted'; }).map(function (x) { return x.permission; }).join(', ');
+    else report.token_permissions = 'could not read (' + pr.code + ')';
+  } catch (e) { report.token_permissions = 'could not read'; }
   [['reel', true, IG_REEL_CANDIDATES, 'WA2_IG_REEL_METRICS'], ['photo', false, IG_POST_CANDIDATES, 'WA2_IG_POST_METRICS']].forEach(function (k) {
     const sample = posts.filter(function (p) { return (p.media_type === 'video') === k[1]; })[0];
     if (!sample) { report[k[0]] = 'no recent ' + k[0] + ' to test'; return; }
@@ -285,6 +291,12 @@ function testInstagram_() {
       const got = {};
       if (r.code === 200) absorb_(r.text, got);
       if (typeof got[n] === 'number') ok.push(n + '=' + got[n]); else bad.push(n + ' (' + r.code + ')');
+      // Keep Meta's own words for the first refusal, so the cause is known and not guessed.
+      if (typeof got[n] !== 'number' && !report.first_refusal) {
+        let msg = r.text;
+        try { const e = JSON.parse(r.text).error; msg = '#' + e.code + (e.error_subcode ? '/' + e.error_subcode : '') + ' ' + e.type + ': ' + e.message; } catch (x) { /* keep raw text */ }
+        report.first_refusal = scrub_(msg).slice(0, 300);
+      }
     });
     props_().setProperty(k[3], ok.map(function (x) { return x.split('=')[0]; }).join(','));
     report[k[0]] = { tested_on: sample.link, answered: ok, not_answered: bad };
