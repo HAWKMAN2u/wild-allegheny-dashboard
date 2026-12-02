@@ -73,3 +73,18 @@ c = L.pairCompanions_([   // Facebook's answer beats the reactions guess
   { id: 'lone', platform: 'FB', time: 50 * H, media_type: 'photo', reactions: 9, age_hours: 800, sub: true }]);
 assert.deepStrictEqual(JSON.parse(JSON.stringify(c)), { s: 'm', lone: '' });
 console.log('all logic tests pass');
+{ // sun and moon sanity for Franklin, PA on 2026-12-02 (expect sunrise near 7:27 AM EST, sunset near 4:51 PM EST)
+  const s = L.sunTimes_(new Date(Date.UTC(2026, 11, 2, 15)), 41.3978, -79.8314);
+  const est = d => { const x = new Date(d.getTime() - 5 * H); return x.getUTCHours() + x.getUTCMinutes() / 60; };
+  assert.ok(Math.abs(est(s.sunrise) - 7.45) < 0.2, 'sunrise ' + est(s.sunrise));
+  assert.ok(Math.abs(est(s.sunset) - 16.85) < 0.2, 'sunset ' + est(s.sunset));
+  const j = L.sunTimes_(new Date(Date.UTC(2026, 5, 21, 15)), 41.3978, -79.8314);
+  const edt = d => { const x = new Date(d.getTime() - 4 * H); return x.getUTCHours() + x.getUTCMinutes() / 60; };
+  assert.ok(Math.abs(edt(j.sunrise) - 5.78) < 0.25 && Math.abs(edt(j.sunset) - 20.95) < 0.25, 'june ' + edt(j.sunrise) + ' ' + edt(j.sunset));
+  // full moon was 2026-11-24 (the Beaver Moon post); 2026-12-02 is about 8 days later
+  const m = L.moonInfo_(new Date(Date.UTC(2026, 10, 24, 15)));
+  assert.ok(m.phase === 'Full moon' && m.lit_percent > 97, JSON.stringify(m));
+  const m2 = L.moonInfo_(new Date(Date.UTC(2026, 11, 2, 15)));
+  assert.ok(/Waning|Last/.test(m2.phase) && m2.days_to_full >= 20 && m2.days_to_full <= 23, JSON.stringify(m2));
+}
+console.log('sun and moon tests pass');

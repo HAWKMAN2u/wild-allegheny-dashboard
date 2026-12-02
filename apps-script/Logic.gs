@@ -201,3 +201,39 @@ function nextHardDate_(text, today) {
   return best;
 }
 function isDate_(x) { return Object.prototype.toString.call(x) === '[object Date]' && !isNaN(x.getTime()); }
+
+// ---- Sun and moon, worked out from the date alone (no outside service) ----
+// Moon: age in days since new moon, from the average 29.53 day cycle. Good to about half a day.
+function moonInfo_(date) {
+  const SYN = 29.530588853, REF = Date.UTC(2000, 0, 6, 18, 14);
+  let age = ((date.getTime() - REF) / 86400000) % SYN;
+  if (age < 0) age += SYN;
+  const names = ['New moon', 'Waxing crescent', 'First quarter', 'Waxing gibbous', 'Full moon', 'Waning gibbous', 'Last quarter', 'Waning crescent'];
+  const edges = [1.0, 6.38, 8.38, 13.77, 15.77, 21.15, 23.15, 28.53];
+  let name = names[0];
+  for (let i = 0; i < edges.length; i++) { if (age >= edges[i]) name = names[(i + 1) % 8]; }
+  let toFull = SYN / 2 - age;
+  if (toFull < -1) toFull += SYN;
+  return { phase: name, lit_percent: Math.round((1 - Math.cos(2 * Math.PI * age / SYN)) / 2 * 100), days_to_full: Math.round(toFull) };
+}
+// Sunrise and sunset for a place, as Date objects. Standard almanac method, good to a few minutes.
+function sunTimes_(date, lat, lon) {
+  const rad = Math.PI / 180, start = Date.UTC(date.getUTCFullYear(), 0, 0);
+  const n = Math.floor((Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - start) / 86400000);
+  const lngHour = lon / 15;
+  const calc = function (rise) {
+    const t = n + ((rise ? 6 : 18) - lngHour) / 24;
+    const M = 0.9856 * t - 3.289;
+    let L = (M + 1.916 * Math.sin(M * rad) + 0.020 * Math.sin(2 * M * rad) + 282.634) % 360; if (L < 0) L += 360;
+    let RA = Math.atan(0.91764 * Math.tan(L * rad)) / rad; RA = ((RA % 360) + 360) % 360;
+    RA = (RA + Math.floor(L / 90) * 90 - Math.floor(RA / 90) * 90) / 15;
+    const sinDec = 0.39782 * Math.sin(L * rad), cosDec = Math.cos(Math.asin(sinDec));
+    const cosH = (Math.cos(90.833 * rad) - sinDec * Math.sin(lat * rad)) / (cosDec * Math.cos(lat * rad));
+    if (cosH > 1 || cosH < -1) return null;
+    const Hh = (rise ? 360 - Math.acos(cosH) / rad : Math.acos(cosH) / rad) / 15;
+    let UT = (Hh + RA - 0.06571 * t - 6.622 - lngHour) % 24; if (UT < 0) UT += 24;
+    let ms = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) + UT * 3600000;
+    return new Date(ms);
+  };
+  return { sunrise: calc(true), sunset: calc(false) };
+}

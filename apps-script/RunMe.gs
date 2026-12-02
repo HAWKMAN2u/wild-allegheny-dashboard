@@ -32,6 +32,7 @@ function step1_build() {
     res.metrics = refreshAllMetrics_();
     res.lanes_after_numbers = syncPosts_(false).posts;
     res.portraits = updatePortraits_();
+    try { res.plan = updatePlan_().rows.length; } catch (e) { res.plan = 'failed: ' + scrub_(String(e)).slice(0, 120); }
     res.dashboard = buildDashboard_();
     return res;
   });
@@ -43,6 +44,7 @@ function step2_refreshNow() {
     const res = { posts: syncPosts_(false) };
     res.metrics = refreshAllMetrics_();
     res.portraits = updatePortraits_();
+    try { res.plan = updatePlan_().rows.length; } catch (e) { res.plan = 'failed: ' + scrub_(String(e)).slice(0, 120); }
     res.dashboard = buildDashboard_();
     return res;
   });
