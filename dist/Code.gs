@@ -106,7 +106,7 @@ function stepIG1_testInstagram() {
 }
 function stepIG2_turnOnInstagram() {
   return guarded_('stepIG2_turnOnInstagram', function () {
-    if (props_().getProperty('WA2_IG_REEL_METRICS') === null) throw new Error('Run stepIG1_testInstagram first.');
+    if (props_().getProperty('WA2_IG_REEL_METRICS') === null && props_().getProperty('WA2_IG_POST_METRICS') === null) throw new Error('Run stepIG1_testInstagram first, and switch Instagram on only once it shows metrics that answered.');
     props_().setProperty('WA2_IG', 'on');
     ensureTabs_();
     return { posts: syncPosts_(true), metrics: refreshAllMetrics_(), dashboard: buildDashboard_() };
@@ -788,7 +788,9 @@ function testInstagram_() {
         report.first_refusal = scrub_(msg).slice(0, 300);
       }
     });
-    props_().setProperty(k[3], ok.map(function (x) { return x.split('=')[0]; }).join(','));
+    // Never store a blank value: the Script Properties page refuses to save while any value is blank.
+    if (ok.length) props_().setProperty(k[3], ok.map(function (x) { return x.split('=')[0]; }).join(','));
+    else props_().deleteProperty(k[3]);
     report[k[0]] = { tested_on: sample.link, answered: ok, not_answered: bad };
   });
   return report;

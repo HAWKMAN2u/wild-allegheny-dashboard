@@ -106,7 +106,7 @@ function stepIG1_testInstagram() {
 }
 function stepIG2_turnOnInstagram() {
   return guarded_('stepIG2_turnOnInstagram', function () {
-    if (props_().getProperty('WA2_IG_REEL_METRICS') === null) throw new Error('Run stepIG1_testInstagram first.');
+    if (props_().getProperty('WA2_IG_REEL_METRICS') === null && props_().getProperty('WA2_IG_POST_METRICS') === null) throw new Error('Run stepIG1_testInstagram first, and switch Instagram on only once it shows metrics that answered.');
     props_().setProperty('WA2_IG', 'on');
     ensureTabs_();
     return { posts: syncPosts_(true), metrics: refreshAllMetrics_(), dashboard: buildDashboard_() };
